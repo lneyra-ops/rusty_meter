@@ -1,0 +1,566 @@
+//! Job header (title, click-to-edit, New / Misc / Open / Save) and the
+//! always-on recording hook.
+
+use egui::text::{CCursor, CCursorRange};
+use egui::{Color32, Key, RichText};
+
+use super::job::{self, JobInfo, Recorder, Row, SearchScope};
+use crate::multimeter::MeterMode;
+
+const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
+const MISC_BLUE: Color32 = Color32::from_rgb(0x9e, 0xcb, 0xff);
+const DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
+const RED: Color32 = Color32::from_rgb(0xff, 0x80, 0x80);
+const GREEN: Color32 = Color32::from_rgb(0x7e, 0xe2, 0xa8);
+
+/// Screen state for the job header (not saved).
+#[derive(Default)]
+pub struct JobUi {
+    pub recorder: Recorder,
+    pub last_auto: f64,
+    pub rec_since: Option<f64>,
+    pub editing: bool,
+    pub edit_frames: u32,
+    pub edit_wo: String,
+    pub edit_dev: String,
+    pub before: (String, String),
+    pub wo_error: bool,
+    /// 0 = none, 1 = work order box, 2 = device box
+    pub focus_next: u8,
+    pub armed: [bool; 2],
+    pub open_dialog: bool,
+    pub search: String,
+    pub scope: SearchScope,
+    pub jobs: Vec<JobInfo>,
+    pub toast: Option<(String, f64)>,
+    pub saved: bool,
+}
+
+impl super::MyApp {
+    /// Current recording file for the open job.
+    pub(super) fn job_csv_path(&self) -> std::path::PathBuf {
+        let today = chrono::Local::now().date_naive();
+        self.job
+            .folder_path()
+            .join(job::csv_name(&self.job.wo, &self.job.device, today))
+    }
+
+    fn job_row(&self, kind: &'static str, line: &str, note: &str) -> Row {
+        let (shown_v, shown_u) = crate::helpers::format_measurement(
+            self.curr_meas,
+            8,
+            1e9,
+            1e-9,
+            &self.metermode,
+            self.auto_scale_units(&self.metermode),
+            None,
+        );
+        Row {
+            kind,
+            mode: self.metermode.button_label().to_owned(),
+            value: self.curr_meas,
+            unit: self.metermode.default_unit().to_owned(),
+            shown: format!("{} {}", shown_v.trim(), shown_u).trim().to_owned(),
+            line: line.to_owned(),
+            note: note.to_owned(),
+            diode_type: String::new(),
+            wo: self.job.wo.clone(),
+            device: self.job.device.clone(),
+        }
+    }
+
+    /// Write one row now (auto or mark). Errors show in the header.
+    pub(super) fn job_write(&mut self, kind: &'static str, line: &str, note: &str) {
+        if !self.curr_meas.is_finite() || self.scpi_is_psu {
+            return;
+        }
+        let row = self.job_row(kind, line, note);
+        let path = self.job_csv_path();
+        if self.job_ui.recorder.write(&path, &row).is_ok() {
+            self.job_ui.saved = false;
+        }
+    }
+
+    /// Called every frame: one automatic row per interval while recording.
+    pub(super) fn job_record_tick(&mut self, now: f64) {
+        let live = self.connection_state == super::ConnectionState::Connected;
+        if !self.job.rec_on || !live || !self.curr_meas.is_finite() || self.scpi_is_psu {
+            return;
+        }
+        if self.job_ui.rec_since.is_none() {
+            self.job_ui.rec_since = Some(now);
+        }
+        let every = self.job.rec_every_ms.max(100) as f64 / 1000.0;
+        if now - self.job_ui.last_auto >= every {
+            self.job_ui.last_auto = now;
+            self.job_write("auto", "", "");
+        }
+    }
+
+    fn job_toast(&mut self, msg: impl Into<String>, now: f64) {
+        self.job_ui.toast = Some((msg.into(), now + 3.0));
+    }
+
+    fn job_set(&mut self, wo: String, device: String, now: f64) {
+        let changed = wo != self.job.wo || device != self.job.device;
+        let old_path = self.job_csv_path();
+        let same_job = wo == self.job.wo && !wo.is_empty();
+        self.job.wo = wo;
+        self.job.device = device;
+        if changed {
+            self.job_ui.recorder.close();
+            // Same job, device typed or changed: keep one file by renaming today's file.
+            let new_path = self.job_csv_path();
+            if same_job && old_path != new_path && old_path.exists() && !new_path.exists() {
+                let _ = std::fs::rename(&old_path, &new_path);
+            }
+            self.job_ui.saved = true;
+            let file = self.job_csv_path();
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.job_toast(format!("Now saving to {name}"), now);
+        }
+    }
+
+    fn job_start_edit(&mut self, focus_device: bool) {
+        let ui = &mut self.job_ui;
+        ui.editing = true;
+        ui.edit_frames = 0;
+        ui.edit_wo = self.job.wo.clone();
+        ui.edit_dev = self.job.device.clone();
+        ui.before = (self.job.wo.clone(), self.job.device.clone());
+        ui.wo_error = false;
+        ui.focus_next = if focus_device { 2 } else { 1 };
+        ui.armed = [true, true];
+        if focus_device {
+            ui.armed[1] = false;
+        }
+    }
+
+    /// Finish editing. Returns false (keeps editing) when the work order is wrong.
+    fn job_finish_edit(&mut self, now: f64) -> bool {
+        let wo = job::fix_wo(&self.job_ui.edit_wo);
+        self.job_ui.edit_wo = wo.clone();
+        if !job::wo_ok(&wo) {
+            self.job_ui.wo_error = true;
+            self.job_ui.focus_next = 1;
+            return false;
+        }
+        let dev = self.job_ui.edit_dev.trim().to_owned();
+        self.job_ui.editing = false;
+        self.job_set(wo, dev, now);
+        true
+    }
+
+    fn job_cancel_edit(&mut self) {
+        self.job_ui.editing = false;
+        self.job_ui.wo_error = false;
+    }
+
+    fn job_new(&mut self, now: f64) {
+        self.job_ui.recorder.close();
+        self.job_set(String::new(), String::new(), now);
+        self.job_toast("New job – type the work order", now);
+        self.job_start_edit(false);
+    }
+
+    fn job_misc(&mut self, now: f64) {
+        let today = chrono::Local::now().date_naive();
+        let jobs = job::scan_jobs(&self.job.folder_path());
+        let mut used: Vec<String> = jobs.into_iter().map(|j| j.wo).collect();
+        used.push(self.job.wo.clone());
+        let id = job::next_misc_id(today, used.iter().map(|s| s.as_str()));
+        self.job_set(id.clone(), String::new(), now);
+        self.job_toast(format!("Misc job {id} – type a device or press Enter"), now);
+        self.job_start_edit(true);
+    }
+
+    fn job_save(&mut self, now: f64) {
+        self.job_ui.recorder.close();
+        self.job_ui.saved = true;
+        let path = self.job_csv_path();
+        self.job_toast(format!("Saved · {}", path.display()), now);
+    }
+
+    /// Text box: first click selects all, next click places the cursor.
+    fn job_text_box(
+        ui: &mut egui::Ui,
+        text: &mut String,
+        hint: &str,
+        width: f32,
+        armed: &mut bool,
+        focus: bool,
+        error: bool,
+    ) -> egui::Response {
+        let mut te = egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .desired_width(width)
+            .font(egui::TextStyle::Heading);
+        if error {
+            te = te.text_color(RED);
+        }
+        let out = te.show(ui);
+        let resp = out.response.response;
+        if focus {
+            resp.request_focus();
+        }
+        // Select all when the box opens with the cursor in it, and on the first
+        // click into it; after that a click places the cursor.
+        let first_click = *armed && resp.clicked();
+        if focus || first_click {
+            let mut state = out.state;
+            let n = text.chars().count();
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(n))));
+            state.store(ui.ctx(), resp.id);
+        }
+        if first_click {
+            *armed = false;
+        }
+        resp
+    }
+
+    /// The job header: title (click to edit), REC line, and the job buttons.
+    pub(super) fn show_job_header(&mut self, ui: &mut egui::Ui) {
+        let now = ui.ctx().input(|i| i.time);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                if self.job_ui.editing {
+                    self.job_ui.edit_frames += 1;
+                    let (esc, enter) =
+                        ui.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::Enter)));
+                    let focus = std::mem::take(&mut self.job_ui.focus_next);
+                    let mut wo_focus = false;
+                    let mut dev_focus = false;
+                    let edit_area = ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Work order").small().color(DIM));
+                            let r = Self::job_text_box(
+                                ui,
+                                &mut self.job_ui.edit_wo,
+                                "BMP-WO-007307 (or just 7307)",
+                                230.0,
+                                &mut self.job_ui.armed[0],
+                                focus == 1,
+                                self.job_ui.wo_error,
+                            );
+                            if r.changed() {
+                                self.job_ui.wo_error = false;
+                            }
+                            if r.lost_focus() && enter {
+                                self.job_ui.edit_wo = job::fix_wo(&self.job_ui.edit_wo);
+                                if job::wo_ok(&self.job_ui.edit_wo) {
+                                    self.job_ui.focus_next = 2;
+                                    self.job_ui.armed = [true, false];
+                                } else {
+                                    self.job_ui.wo_error = true;
+                                    self.job_ui.focus_next = 1;
+                                }
+                            }
+                            wo_focus = r.has_focus();
+                        });
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Device").small().color(DIM));
+                            let r = Self::job_text_box(
+                                ui,
+                                &mut self.job_ui.edit_dev,
+                                "iPhone 12 Pro",
+                                260.0,
+                                &mut self.job_ui.armed[1],
+                                focus == 2,
+                                false,
+                            );
+                            if r.lost_focus() && enter && !esc {
+                                self.job_finish_edit(now);
+                            }
+                            dev_focus = r.has_focus();
+                        });
+                    });
+                    let _ = (wo_focus, dev_focus);
+                    let clicked_away = ui.input(|i| {
+                        i.pointer.any_pressed()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|p| !edit_area.response.rect.expand(4.0).contains(p))
+                    });
+                    if esc {
+                        self.job_cancel_edit();
+                    } else if self.job_ui.editing && self.job_ui.edit_frames > 2 && clicked_away {
+                        // Clicked somewhere else: keep a good entry, put back a wrong one.
+                        if !self.job_finish_edit(now) {
+                            let (w, d) = self.job_ui.before.clone();
+                            self.job_ui.edit_wo = w;
+                            self.job_ui.edit_dev = d;
+                            self.job_cancel_edit();
+                            self.job_toast("Work order not changed: use BMP-WO- + 6 digits", now);
+                        }
+                    }
+                } else {
+                    let (title, color, size) = if self.job.wo.is_empty() {
+                        ("Click to set a work order".to_owned(), DIM, 19.0)
+                    } else if self.job.is_misc() {
+                        ("Misc job".to_owned(), MISC_BLUE, 22.0)
+                    } else {
+                        (self.job.wo.clone(), YELLOW, 22.0)
+                    };
+                    let dev = if self.job.device.is_empty() {
+                        "no device".to_owned()
+                    } else {
+                        self.job.device.clone()
+                    };
+                    let row = ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(title).size(size).strong().color(color))
+                                .selectable(false),
+                        );
+                        ui.add(
+                            egui::Label::new(RichText::new(dev).size(16.0).color(
+                                if self.job.device.is_empty() {
+                                    DIM
+                                } else {
+                                    Color32::from_gray(230)
+                                },
+                            ))
+                            .selectable(false),
+                        );
+                    });
+                    let resp = ui
+                        .interact(
+                            row.response.rect,
+                            ui.id().with("job_title"),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if self.job.is_misc() {
+                            format!("{} · no work order – click to change", self.job.wo)
+                        } else {
+                            "Click to change the work order or device".to_owned()
+                        });
+                    if resp.clicked() {
+                        self.job_start_edit(false);
+                    }
+                }
+                // REC line
+                ui.horizontal(|ui| {
+                    let on = self.job.rec_on;
+                    let dot = if on { RED } else { DIM };
+                    let label = if on { "REC" } else { "STOPPED" };
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 4.5, dot);
+                    let r = ui
+                        .add(
+                            egui::Label::new(RichText::new(label).color(dot).strong())
+                                .selectable(false)
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text("Click to stop / start recording");
+                    if r.clicked() {
+                        self.job.rec_on = !on;
+                        self.job_ui.rec_since = None;
+                        self.job_toast(if on { "Recording stopped" } else { "Recording" }, now);
+                    }
+                    let secs = self
+                        .job_ui
+                        .rec_since
+                        .map(|s| (now - s).max(0.0) as u64)
+                        .unwrap_or(0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{:02}:{:02}:{:02}",
+                            secs / 3600,
+                            secs / 60 % 60,
+                            secs % 60
+                        ))
+                        .monospace(),
+                    );
+                    let path = self.job_csv_path();
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    ui.label(RichText::new(name).small().color(DIM))
+                        .on_hover_text(path.display().to_string());
+                    if self.job_ui.editing {
+                        if self.job_ui.wo_error {
+                            ui.label(
+                                RichText::new(
+                                    "⚠ Work order is BMP-WO- + 6 digits (or just type 7307)",
+                                )
+                                .small()
+                                .color(RED),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("Enter = next / done · Esc = cancel")
+                                    .small()
+                                    .color(Color32::from_rgb(0x99, 0xaa, 0xbb)),
+                            );
+                        }
+                    } else if let Some(err) = &self.job_ui.recorder.last_error {
+                        ui.label(
+                            RichText::new(format!("⚠ Can't write the file: {err}"))
+                                .small()
+                                .color(RED),
+                        );
+                    } else if self.job.rec_on
+                        && self.connection_state != super::ConnectionState::Connected
+                    {
+                        ui.label(RichText::new("waiting for the meter").small().color(DIM));
+                    } else if self.job_ui.saved {
+                        ui.label(RichText::new("✓ saved").small().color(GREEN));
+                    } else {
+                        ui.label(RichText::new("recording to file").small().color(YELLOW));
+                    }
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new("Save").fill(Color32::from_rgb(0x0b, 0x5d, 0x8a)))
+                    .on_hover_text("Save this job now")
+                    .clicked()
+                {
+                    self.job_save(now);
+                }
+                if ui
+                    .button("Open job")
+                    .on_hover_text("Open an earlier job to keep working on it")
+                    .clicked()
+                {
+                    self.job_ui.open_dialog = true;
+                    self.job_ui.search.clear();
+                    self.job_ui.jobs = job::scan_jobs(&self.job.folder_path());
+                }
+                if ui
+                    .button("Misc job")
+                    .on_hover_text(
+                        "Start a job with no work order (bench test, own device, quick check)",
+                    )
+                    .clicked()
+                {
+                    self.job_misc(now);
+                }
+                if ui
+                    .button("New job")
+                    .on_hover_text("Finish this job and start a new one")
+                    .clicked()
+                {
+                    self.job_new(now);
+                }
+            });
+        });
+        if let Some((msg, until)) = &self.job_ui.toast {
+            if now < *until {
+                ui.label(
+                    RichText::new(msg.clone())
+                        .small()
+                        .color(Color32::from_gray(220)),
+                );
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            } else {
+                self.job_ui.toast = None;
+            }
+        }
+        ui.add_space(4.0);
+        self.show_job_open_dialog(ui.ctx(), now);
+    }
+
+    fn show_job_open_dialog(&mut self, ctx: &egui::Context, now: f64) {
+        if !self.job_ui.open_dialog {
+            return;
+        }
+        let mut open = true;
+        let mut pick: Option<(String, String)> = None;
+        egui::Window::new("Open a job")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 70.0])
+            .default_width(600.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.job_ui.search)
+                            .hint_text(match self.job_ui.scope {
+                                SearchScope::All => "Search…",
+                                SearchScope::WorkOrder => "Work order number, e.g. 7270",
+                                SearchScope::Device => "Device, e.g. iPhone 13",
+                            })
+                            .desired_width(260.0),
+                    );
+                    if self.job_ui.search.is_empty() && !r.has_focus() {
+                        r.request_focus();
+                    }
+                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::All, "All");
+                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::WorkOrder, "Work order");
+                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::Device, "Device");
+                });
+                let list: Vec<&JobInfo> = self
+                    .job_ui
+                    .jobs
+                    .iter()
+                    .filter(|j| job::job_matches(j, &self.job_ui.search, self.job_ui.scope))
+                    .collect();
+                let total = self.job_ui.jobs.len();
+                ui.label(RichText::new(if self.job_ui.search.trim().is_empty() {
+                    format!("{total} jobs · newest first · scroll for more")
+                } else {
+                    format!("{} of {total} jobs match", list.len())
+                }).small().color(DIM));
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, true]).show(ui, |ui| {
+                    if list.is_empty() {
+                        ui.label(RichText::new(if total == 0 { "No jobs yet in this folder" } else { "No jobs match" }).color(DIM));
+                    }
+                    for j in list {
+                        let cur = j.wo == self.job.wo;
+                        let title = if job::is_misc_id(&j.wo) { format!("Misc job · {}", j.wo) } else { j.wo.clone() };
+                        let resp = ui
+                            .horizontal(|ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new(title).strong().color(if job::is_misc_id(&j.wo) { MISC_BLUE } else { YELLOW }));
+                                ui.label(&j.device);
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(j.last.format("%a, %b %-d · %-I:%M %p").to_string()).small().color(DIM));
+                                    ui.label(RichText::new(format!("{} readings · {} marked", j.readings, j.marked)).small().color(DIM));
+                                    if cur {
+                                        ui.label(RichText::new("open now").small().color(Color32::from_rgb(0x7f, 0xc7, 0xff)));
+                                    }
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_stroke(resp.rect, 4.0, egui::Stroke::new(1.0, Color32::from_gray(80)), egui::StrokeKind::Inside);
+                        }
+                        if resp.clicked() {
+                            pick = Some((j.wo.clone(), j.device.clone()));
+                        }
+                        ui.separator();
+                    }
+                });
+                ui.label(RichText::new("Opening a job switches the title and recording file to it; new readings are added to it.").small().color(DIM));
+            });
+        if let Some((wo, dev)) = pick {
+            self.job_ui.editing = false;
+            self.job_set(wo.clone(), dev, now);
+            self.job_toast(format!("Opened {wo}"), now);
+            open = false;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            open = false;
+        }
+        self.job_ui.open_dialog = open;
+    }
+
+    /// Mode label used in rows.
+    #[allow(dead_code)]
+    pub(super) fn job_mode_label(mode: MeterMode) -> &'static str {
+        mode.button_label()
+    }
+}

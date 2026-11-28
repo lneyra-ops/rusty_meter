@@ -28,6 +28,8 @@ mod agent;
 mod graph;
 #[cfg(not(target_arch = "wasm32"))]
 mod hid;
+pub mod job;
+mod job_ui;
 mod macros;
 #[cfg(not(target_arch = "wasm32"))]
 mod profile_ui;
@@ -359,6 +361,11 @@ pub struct MyApp {
     #[serde(skip)]
     last_record_time: f64, // Track last recording time for fixed interval
     graph_config: graph::GraphConfig, // Graph configuration
+    /// Open job (work order, device), recording folder and on/off.
+    #[serde(default)]
+    job: job::JobSettings,
+    #[serde(skip)]
+    job_ui: job_ui::JobUi,
     #[serde(skip)]
     plot_dock_state: DockState<ui::PlotTab>, // Dock state for plot tabs
     /// Serve live readings on 127.0.0.1. Off until the user enables it.
@@ -578,6 +585,8 @@ impl Default for MyApp {
             meas_count: 0,                                   // Initialize measurement counter
             last_record_time: 0.0,                           // Initialize last recording time
             graph_config: graph::GraphConfig::default(),     // Default graph config
+            job: job::JobSettings::default(),
+            job_ui: job_ui::JobUi::default(),
             plot_dock_state: DockState::new(vec![]), // Initialize empty, populated in update
             mode_display_settings: HashMap::default(),
             agent_listen: false,

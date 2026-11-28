@@ -1,0 +1,46 @@
+# Dibary build: makes the Windows .exe for every push to the "dibary" branch
+# and puts it on a GitHub Release named after the build (e.g. dibary-2026-11-28a).
+name: Dibary Windows build
+
+on:
+  push:
+    branches: [dibary]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read build version
+        id: ver
+        shell: bash
+        run: echo "v=$(head -1 DIBARY_VERSION.txt | tr -d '\r\n ')" >> "$GITHUB_OUTPUT"
+      - name: Build (release)
+        shell: bash
+        run: |
+          rustup show
+          cargo build --release
+      - name: Test
+        shell: bash
+        run: cargo test --lib
+      - name: Package
+        shell: bash
+        run: |
+          mkdir out
+          cp target/release/rusty_meter.exe "out/RustyMeter-${{ steps.ver.outputs.v }}.exe"
+          (cd out && sha256sum *.exe > SHA256.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RustyMeter-${{ steps.ver.outputs.v }}
+          path: out/*
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.v }}
+          name: RustyMeter Dibary build ${{ steps.ver.outputs.v }}
+          prerelease: true
+          files: out/*
+          body: Windows build from the dibary branch. Download RustyMeter-${{ steps.ver.outputs.v }}.exe and run it.

@@ -492,6 +492,7 @@ impl super::MyApp {
 
     /// Called by the framework to save state before shutdown.
     pub fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.job_ui.recorder.close();
         // Save recording data if recording is active
         if self.recording_active {
             self.save_recording_data();
@@ -666,6 +667,9 @@ impl super::MyApp {
             self.last_graph_update = current_time;
         }
 
+        // Always-on job recording: one row per interval, written straight to the file.
+        self.job_record_tick(current_time);
+
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_agent(ui.ctx());
 
@@ -699,6 +703,10 @@ impl super::MyApp {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.show_agent_banner(ui);
             });
+        });
+
+        egui::Panel::top("job_header").show(ui, |ui| {
+            self.show_job_header(ui);
         });
 
         egui::Panel::bottom("bottom_panel").show(ui, |ui| {
