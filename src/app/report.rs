@@ -141,6 +141,8 @@ pub fn job_rows(folder: &Path, wo: &str) -> Vec<CsvRow> {
         .filter(|r| r.mark.wo == wo || r.mark.wo.is_empty())
         .collect();
     rows.sort_by(|a, b| a.mark.ts_raw.cmp(&b.mark.ts_raw));
+    // a part2 file can repeat rows already in the main file
+    rows.dedup_by(|a, b| a.mark.ts_raw == b.mark.ts_raw && a.kind == b.kind);
     rows
 }
 
@@ -191,7 +193,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
         .collect();
     let path = report_path(inp.folder, inp.wo, inp.device);
     let _ = std::fs::create_dir_all(inp.folder);
-    let tmp = path.with_extension("xlsx.tmp");
+    let tmp = super::store::tmp_path(&path);
     let wb = Workbook::new(&tmp.to_string_lossy()).map_err(e)?;
 
     // formats
@@ -689,7 +691,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
 pub fn make_master_log(folder: &Path) -> Result<PathBuf, String> {
     let jobs: Vec<JobInfo> = job::scan_jobs(folder);
     let path = folder.join("RustyMeter-log.xlsx");
-    let tmp = folder.join("RustyMeter-log.xlsx.tmp");
+    let tmp = super::store::tmp_path(&path);
     let wb = Workbook::new(&tmp.to_string_lossy()).map_err(e)?;
     let mut ws = wb.add_worksheet(Some("Jobs")).map_err(e)?;
     let base = fmt();

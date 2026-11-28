@@ -69,6 +69,8 @@ pub fn load_marks(folder: &Path) -> Vec<Mark> {
         out.extend(read_marks_cached(&entry.path()));
     }
     out.sort_by(|a, b| b.ts_raw.cmp(&a.ts_raw));
+    // a part2 file can repeat marks already in the main file
+    out.dedup_by(|a, b| a.ts_raw == b.ts_raw && a.wo == b.wo);
     out
 }
 

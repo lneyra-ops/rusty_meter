@@ -275,6 +275,11 @@ pub struct Row {
 impl Row {
     /// The saved form of this row, stamped with `ts`.
     pub fn to_rec(&self, ts: chrono::NaiveDateTime) -> super::store::Rec {
+        use chrono::Timelike;
+        // whole milliseconds, so the time reads back from Excel exactly
+        let ts = ts
+            .with_nanosecond(ts.nanosecond() / 1_000_000 * 1_000_000)
+            .unwrap_or(ts);
         let mut r = super::store::Rec {
             kind: self.kind.to_owned(),
             mode: self.mode.clone(),
@@ -304,14 +309,18 @@ pub struct Recorder {
     saved: usize,
     /// Rows already in `<name>_part2` (used while the main file is locked).
     saved_part2: usize,
+    /// A part2 file was merged in: delete it once the main file is saved.
+    part2_merged: bool,
     dirty_at: Option<std::time::Instant>,
     worker: Option<std::thread::JoinHandle<(io::Result<()>, usize)>>,
     pub last_error: Option<String>,
+    /// Time of the last row written (as saved in the file).
+    pub last_written: Option<(chrono::NaiveDateTime, String)>,
 }
 
 pub const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn part2_path(path: &Path) -> PathBuf {
+pub fn part2_path(path: &Path) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -342,6 +351,7 @@ impl Recorder {
             rows.extend(super::store::read_file(&p2));
             rows.sort_by(|a, b| a.ts_raw.cmp(&b.ts_raw));
             rows.dedup_by(|a, b| a.ts_raw == b.ts_raw && a.kind == b.kind);
+            self.part2_merged = true;
             let now = std::time::Instant::now();
             self.dirty_at = Some(now.checked_sub(SAVE_EVERY).unwrap_or(now));
         }
@@ -353,7 +363,9 @@ impl Recorder {
 
     pub fn write(&mut self, path: &Path, row: &Row) -> io::Result<()> {
         self.ensure(path)?;
-        self.rows.push(row.to_rec(Local::now().naive_local()));
+        let rec = row.to_rec(Local::now().naive_local());
+        self.last_written = rec.ts.map(|t| (t, rec.ts_raw.clone()));
+        self.rows.push(rec);
         if self.dirty_at.is_none() {
             self.dirty_at = Some(std::time::Instant::now());
         }
@@ -395,9 +407,10 @@ impl Recorder {
             Ok(()) => {
                 self.saved = n;
                 self.last_error = None;
-                if self.saved_part2 > 0 {
+                if self.saved_part2 > 0 || self.part2_merged {
                     let _ = std::fs::remove_file(part2_path(&path));
                     self.saved_part2 = 0;
+                    self.part2_merged = false;
                 }
             }
             Err(e) => {
@@ -458,6 +471,7 @@ impl Recorder {
         self.rows.clear();
         self.saved = 0;
         self.saved_part2 = 0;
+        self.part2_merged = false;
         self.dirty_at = None;
     }
 }
@@ -693,6 +707,73 @@ mod tests {
         assert_eq!(jobs[0].wo, "BMP-WO-007307");
         assert_eq!(jobs[0].device, "iPhone 12 Pro");
         assert_eq!((jobs[0].readings, jobs[0].marked), (3, 1));
+    }
+
+    #[test]
+    fn merges_part2_once() {
+        use super::super::store::{Rec, read_file, write_file};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-000009_X_2026-11-28.xlsx");
+        let t0 = chrono::NaiveDateTime::parse_from_str(
+            "2026-11-28 10:00:00.000",
+            "%Y-%m-%d %H:%M:%S%.3f",
+        )
+        .unwrap();
+        let mk = |s: i64, kind: &str| {
+            let mut r = Rec {
+                kind: kind.into(),
+                mode: "VDC".into(),
+                value: 1.0,
+                wo: "BMP-WO-000009".into(),
+                ..Default::default()
+            };
+            r.set_time(t0 + chrono::Duration::seconds(s));
+            r
+        };
+        write_file(&path, &[mk(0, "auto"), mk(1, "mark")]).unwrap();
+        // left over from a locked main file: one repeated row + two new ones
+        write_file(
+            &part2_path(&path),
+            &[mk(1, "mark"), mk(2, "auto"), mk(3, "mark")],
+        )
+        .unwrap();
+        let mut rec = Recorder::default();
+        let row = Row {
+            kind: "mark",
+            mode: "VDC".into(),
+            value: 2.0,
+            wo: "BMP-WO-000009".into(),
+            ..Default::default()
+        };
+        rec.write(&path, &row).unwrap();
+        rec.close();
+        assert!(!part2_path(&path).exists());
+        assert_eq!(read_file(&path).len(), 5);
+        let marks = super::super::history::load_marks(dir.path());
+        assert_eq!(marks.len(), 3);
+    }
+
+    #[test]
+    fn rename_finds_every_mark_by_its_saved_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-000010_X_2026-11-28.xlsx");
+        let mut rec = Recorder::default();
+        let mut stamps = Vec::new();
+        for n in 0..200 {
+            let row = Row {
+                kind: "mark",
+                mode: "VDC".into(),
+                value: n as f64,
+                wo: "BMP-WO-000010".into(),
+                ..Default::default()
+            };
+            rec.write(&path, &row).unwrap();
+            stamps.push(rec.last_written.clone().unwrap().1);
+            std::thread::sleep(std::time::Duration::from_micros(370));
+        }
+        rec.close();
+        let changed = super::super::history::rename_line(&path, &stamps, "NEW").unwrap();
+        assert_eq!(changed, 200);
     }
 
     #[test]

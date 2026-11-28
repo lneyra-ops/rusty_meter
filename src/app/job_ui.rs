@@ -144,8 +144,11 @@ impl super::MyApp {
             let new_path = self.job_csv_path();
             if same_job && old_path != new_path && old_path.exists() && !new_path.exists() {
                 let _ = std::fs::rename(&old_path, &new_path);
+                let (o2, n2) = (job::part2_path(&old_path), job::part2_path(&new_path));
+                if o2.exists() && !n2.exists() {
+                    let _ = std::fs::rename(o2, n2);
+                }
             }
-            self.job_ui.saved = true;
             let file = self.job_csv_path();
             let name = file
                 .file_name()

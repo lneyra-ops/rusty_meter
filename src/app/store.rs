@@ -175,7 +175,7 @@ pub fn write_file(path: &Path, rows: &[Rec]) -> io::Result<()> {
     })
 }
 
-fn tmp_path(path: &Path) -> PathBuf {
+pub fn tmp_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

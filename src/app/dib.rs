@@ -245,6 +245,15 @@ impl super::MyApp {
     }
 
     fn dib_cleanup_old_csv(&self) {
+        // half-written temporary copies left by a crash during a save
+        if let Ok(dir) = std::fs::read_dir(self.job.folder_path()) {
+            for e in dir.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with(".~") && n.ends_with(".tmp") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
         let days = self.job.keep_csv_days;
         if days == 0 {
             return;
@@ -353,12 +362,21 @@ impl super::MyApp {
         let note = self.dib.note.trim().to_owned();
         self.job_write("mark", &line, &note);
         let row = self.job_row_pub("mark", &line, &note);
-        let ts = chrono::Local::now();
+        // the exact time saved in the file, so renaming finds this row later
+        let (ts, ts_raw) = self
+            .job_ui
+            .recorder
+            .last_written
+            .clone()
+            .unwrap_or_else(|| {
+                let t = chrono::Local::now().naive_local();
+                (t, t.format(history::TS_FMT).to_string())
+            });
         self.dib.marks.insert(
             0,
             Mark {
-                ts_raw: ts.format(history::TS_FMT).to_string(),
-                ts: Some(ts.naive_local()),
+                ts_raw,
+                ts: Some(ts),
                 mode: row.mode,
                 value: row.value,
                 unit: row.unit,
