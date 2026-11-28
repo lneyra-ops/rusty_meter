@@ -39,6 +39,9 @@ pub struct JobUi {
 impl super::MyApp {
     /// Current recording file for the open job.
     pub(super) fn job_csv_path(&self) -> std::path::PathBuf {
+        if self.metermode == MeterMode::Temp {
+            return self.cal_csv_path();
+        }
         let today = chrono::Local::now().date_naive();
         self.job
             .folder_path()
@@ -72,8 +75,16 @@ impl super::MyApp {
             } else {
                 String::new()
             },
-            wo: self.job.wo.clone(),
-            device: self.job.device.clone(),
+            wo: if self.metermode == MeterMode::Temp {
+                "CAL".to_owned()
+            } else {
+                self.job.wo.clone()
+            },
+            device: if self.metermode == MeterMode::Temp {
+                self.cal_tool().map(|t| t.name.clone()).unwrap_or_default()
+            } else {
+                self.job.device.clone()
+            },
         }
     }
 
@@ -94,6 +105,9 @@ impl super::MyApp {
         let live = self.connection_state == super::ConnectionState::Connected;
         if !self.job.rec_on || !live || !self.curr_meas.is_finite() || self.scpi_is_psu {
             return;
+        }
+        if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
+            return; // calibration: nothing to record until a tool is picked
         }
         if self.job_ui.rec_since.is_none() {
             self.job_ui.rec_since = Some(now);
@@ -315,14 +329,18 @@ impl super::MyApp {
                         }
                     }
                 } else {
-                    let (title, color, size) = if self.job.wo.is_empty() {
+                    let (title, color, size) = if self.metermode == MeterMode::Temp {
+                        (self.cal_title(), Color32::from_rgb(0xff, 0xcf, 0x9a), 22.0)
+                    } else if self.job.wo.is_empty() {
                         ("Click to set a work order".to_owned(), DIM, 19.0)
                     } else if self.job.is_misc() {
                         ("Misc job".to_owned(), MISC_BLUE, 22.0)
                     } else {
                         (self.job.wo.clone(), YELLOW, 22.0)
                     };
-                    let dev = if self.job.device.is_empty() {
+                    let dev = if self.metermode == MeterMode::Temp {
+                        String::new()
+                    } else if self.job.device.is_empty() {
                         "no device".to_owned()
                     } else {
                         self.job.device.clone()
@@ -378,7 +396,7 @@ impl super::MyApp {
                         } else {
                             "Click to change the work order or device".to_owned()
                         });
-                    if resp.clicked() {
+                    if resp.clicked() && self.metermode != MeterMode::Temp {
                         self.job_start_edit(false);
                     }
                 }

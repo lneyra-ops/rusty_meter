@@ -1,9 +1,974 @@
-//! Temp = calibration mode (full window). Filled in by build 6.
-impl super::MyApp {
-    pub(super) fn cal_tools_list(&mut self, _ui: &mut egui::Ui, _now: f64) {}
-    pub(super) fn cal_panel(&mut self, _ui: &mut egui::Ui, _now: f64) {}
-    pub(super) fn cal_target(&self) -> Option<f64> {
-        None
+//! Temp = calibration mode (full window only): tools, calibration
+//! temperatures, heat-up timer (reached / stable / overshoot), results,
+//! suggested offset and per-tool history with a drift line.
+
+use std::path::{Path, PathBuf};
+
+use egui::{Align, Color32, CornerRadius, Key, Layout, RichText, Sense, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+
+use super::dib::{BLUE_BTN, CYAN, DIM, GREEN, RED, YELLOW};
+use super::job;
+
+pub const TYPES: [&str; 5] = [
+    "Soldering station",
+    "Hot air station",
+    "Preheater",
+    "Reflow oven",
+    "Other",
+];
+
+/// Default calibration temperatures and tolerance for a tool type.
+pub fn type_defaults(kind: &str) -> (Vec<f64>, f64) {
+    match kind {
+        "Soldering station" => (vec![300.0, 350.0, 400.0], 5.0),
+        "Hot air station" => (vec![300.0, 350.0, 400.0], 10.0),
+        "Preheater" => (vec![100.0, 150.0, 200.0], 5.0),
+        "Reflow oven" => (vec![150.0, 200.0, 245.0], 5.0),
+        _ => (vec![100.0, 200.0, 300.0], 5.0),
     }
-    pub(super) fn cal_dialogs(&mut self, _ctx: &egui::Context, _now: f64) {}
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CalPoint {
+    pub set: f64,
+    pub measured: f64,
+    pub heat_secs: Option<f64>,
+    pub overshoot: Option<f64>,
+}
+
+impl CalPoint {
+    pub fn diff(&self) -> f64 {
+        self.measured - self.set
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CalSession {
+    pub date: String,
+    pub points: Vec<CalPoint>,
+    pub offset: f64,
+    pub passed: bool,
+}
+
+impl CalSession {
+    pub fn avg_diff(&self) -> f64 {
+        if self.points.is_empty() {
+            return 0.0;
+        }
+        self.points.iter().map(|p| p.diff()).sum::<f64>() / self.points.len() as f64
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Tool {
+    pub id: u64,
+    pub name: String,
+    pub kind: String,
+    pub model: String,
+    pub temps: Vec<f64>,
+    pub tol: f64,
+    pub every_days: u32,
+    pub probe: String,
+    pub notes: String,
+    pub sessions: Vec<CalSession>,
+}
+
+impl Default for Tool {
+    fn default() -> Self {
+        let (temps, tol) = type_defaults(TYPES[0]);
+        Self {
+            id: 0,
+            name: String::new(),
+            kind: TYPES[0].to_owned(),
+            model: String::new(),
+            temps,
+            tol,
+            every_days: 30,
+            probe: "K-type".to_owned(),
+            notes: String::new(),
+            sessions: Vec::new(),
+        }
+    }
+}
+
+impl Tool {
+    /// Days until the next calibration is due (negative = overdue). None = never calibrated.
+    pub fn due_in(&self, today: chrono::NaiveDate) -> Option<i64> {
+        let last = self.sessions.last()?;
+        let d =
+            chrono::NaiveDate::parse_from_str(&last.date[..10.min(last.date.len())], "%Y-%m-%d")
+                .ok()?;
+        Some((d + chrono::Duration::days(self.every_days as i64) - today).num_days())
+    }
+}
+
+/// Suggested offset to enter on the station: the average of set - measured.
+pub fn suggested_offset(points: &[CalPoint]) -> Option<f64> {
+    if points.is_empty() {
+        return None;
+    }
+    Some((points.iter().map(|p| p.set - p.measured).sum::<f64>() / points.len() as f64).round())
+}
+
+pub fn tools_path(folder: &Path) -> PathBuf {
+    folder.join("calibration").join("tools.json")
+}
+
+pub fn load_tools(folder: &Path) -> Vec<Tool> {
+    std::fs::read_to_string(tools_path(folder))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_tools(folder: &Path, tools: &[Tool]) -> std::io::Result<()> {
+    let p = tools_path(folder);
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_string_pretty(tools).unwrap_or_default(),
+    )?;
+    std::fs::rename(tmp, p)
+}
+
+/// The heat-up timer for one set temperature.
+#[derive(Clone, Debug, Default)]
+pub struct Heat {
+    pub start: f64,
+    pub set: f64,
+    pub reached: Option<f64>,
+    pub peak: f64,
+    /// (since, value it settled at)
+    pub stable_since: Option<(f64, f64)>,
+    pub stable_at: Option<f64>,
+}
+
+impl Heat {
+    pub const STABLE_BAND: f64 = 1.0;
+    pub const STABLE_SECS: f64 = 10.0;
+
+    /// Feed one reading at time `now`.
+    pub fn feed(&mut self, now: f64, t: f64, tol: f64) {
+        if !t.is_finite() {
+            return;
+        }
+        if self.reached.is_none() && t >= self.set - tol {
+            self.reached = Some(now - self.start);
+        }
+        if self.reached.is_some() {
+            self.peak = self.peak.max(t);
+        }
+        // stable: within ±1 °C of where it settles for 10 s
+        match self.stable_since {
+            Some((since, base)) if (t - base).abs() <= Self::STABLE_BAND => {
+                if self.stable_at.is_none() && now - since >= Self::STABLE_SECS {
+                    self.stable_at = Some(now - self.start);
+                }
+            }
+            _ => {
+                if self.reached.is_some() {
+                    self.stable_since = Some((now, t));
+                    self.stable_at = None;
+                }
+            }
+        }
+    }
+
+    pub fn overshoot(&self) -> Option<f64> {
+        self.reached.map(|_| (self.peak - self.set).max(0.0))
+    }
+}
+
+/// Screen state for calibration.
+#[derive(Default)]
+pub struct CalUi {
+    pub loaded: bool,
+    pub tools: Vec<Tool>,
+    pub selected: Option<u64>,
+    pub edit: Option<(Tool, String)>,
+    pub set: Option<f64>,
+    pub other: String,
+    pub heat: Option<Heat>,
+    pub points: Vec<CalPoint>,
+    pub confirm_delete: bool,
+}
+
+impl super::MyApp {
+    fn cal(&mut self) -> &mut CalUi {
+        &mut self.dib.cal
+    }
+
+    fn cal_load(&mut self) {
+        if !self.dib.cal.loaded {
+            let f = self.job.folder_path();
+            self.dib.cal.tools = load_tools(&f);
+            self.dib.cal.loaded = true;
+            if self.dib.cal.selected.is_none() {
+                self.dib.cal.selected = self.dib.cal.tools.first().map(|t| t.id);
+            }
+        }
+    }
+
+    fn cal_save(&mut self, now: f64) {
+        let f = self.job.folder_path();
+        if save_tools(&f, &self.dib.cal.tools).is_err() {
+            self.dib_toast("⚠ Could not save the tools list", now);
+        }
+    }
+
+    pub(super) fn cal_tool(&self) -> Option<&Tool> {
+        let id = self.dib.cal.selected?;
+        self.dib.cal.tools.iter().find(|t| t.id == id)
+    }
+
+    /// Title for the header while in Temp.
+    pub(super) fn cal_title(&self) -> String {
+        match self.cal_tool() {
+            Some(t) => format!("Calibration · {}", t.name),
+            None => "Calibration".to_owned(),
+        }
+    }
+
+    /// CSV file while in Temp: CAL_<tool>_<date>.csv
+    pub(super) fn cal_csv_path(&self) -> PathBuf {
+        let name = self
+            .cal_tool()
+            .map(|t| job::file_part(&t.name))
+            .unwrap_or_else(|| "no-tool".into());
+        self.job.folder_path().join(format!(
+            "CAL_{name}_{}.csv",
+            chrono::Local::now().format("%Y-%m-%d")
+        ))
+    }
+
+    pub(super) fn cal_target(&self) -> Option<f64> {
+        self.dib.cal.set
+    }
+
+    /// Left column in Temp: the tools.
+    pub(super) fn cal_tools_list(&mut self, ui: &mut egui::Ui, _now: f64) {
+        self.cal_load();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("TOOLS")
+                    .size(10.5)
+                    .color(Color32::from_gray(120)),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("+ Add tool").clicked() {
+                    self.dib.cal.edit = Some((Tool::default(), "300, 350, 400".into()));
+                }
+            });
+        });
+        let today = chrono::Local::now().date_naive();
+        let mut pick = None;
+        egui::ScrollArea::vertical().id_salt("cal_tools").auto_shrink([false, false]).show(ui, |ui| {
+            for t in &self.dib.cal.tools {
+                let cur = Some(t.id) == self.dib.cal.selected;
+                let fill = if cur { Color32::from_rgb(0x2a, 0x1f, 0x10) } else { Color32::from_rgb(0x1a, 0x1a, 0x1a) };
+                let stroke = if cur { Color32::from_rgb(0xff, 0xcf, 0x9a) } else { Color32::from_gray(48) };
+                let r = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, stroke)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&t.name).strong().color(Color32::from_rgb(0xff, 0xcf, 0x9a))).selectable(false).truncate());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (txt, c) = match t.due_in(today) {
+                                None => ("never calibrated".to_owned(), DIM),
+                                Some(d) if d < 0 => (format!("overdue {} d", -d), RED),
+                                Some(0) => ("due today".to_owned(), YELLOW),
+                                Some(d) => (format!("due in {d} d"), GREEN),
+                            };
+                            ui.add(egui::Label::new(RichText::new(txt).size(11.0).color(c)).selectable(false));
+                        });
+                    });
+                    let sub = [t.kind.as_str(), t.model.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+                    ui.add(egui::Label::new(RichText::new(sub).size(11.5).color(DIM)).selectable(false).truncate());
+                });
+                let resp = ui.interact(r.response.rect, ui.id().with(("tool", t.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    pick = Some(t.id);
+                }
+                ui.add_space(4.0);
+            }
+            if self.dib.cal.tools.is_empty() {
+                ui.label(RichText::new("No tools yet. Press + Add tool to add your soldering or hot air station.").color(DIM));
+            }
+        });
+        if let Some(id) = pick {
+            if self.dib.cal.selected != Some(id) {
+                self.job_ui.recorder.close();
+                let c = self.cal();
+                c.selected = Some(id);
+                c.points.clear();
+                c.heat = None;
+                c.set = None;
+            }
+        }
+    }
+
+    /// Right column in Temp: calibrate the selected tool.
+    pub(super) fn cal_panel(&mut self, ui: &mut egui::Ui, now: f64) {
+        self.cal_load();
+        let Some(tool) = self.cal_tool().cloned() else {
+            ui.add_space(30.0);
+            ui.label(RichText::new("Temperature calibration").size(18.0).strong());
+            ui.label(RichText::new("Add a tool on the left (soldering station, hot air, preheater…), pick it, then follow the steps here.").color(DIM));
+            return;
+        };
+        let meas = self.curr_meas;
+        let connected = self.connection_state == super::ConnectionState::Connected;
+        // header
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(&tool.name)
+                        .size(18.0)
+                        .strong()
+                        .color(Color32::from_rgb(0xff, 0xcf, 0x9a)),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} · ±{} °C · probe {}",
+                        tool.kind,
+                        if tool.model.is_empty() {
+                            "no model"
+                        } else {
+                            &tool.model
+                        },
+                        tool.tol,
+                        tool.probe
+                    ))
+                    .small()
+                    .color(DIM),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if ui.button("Edit").clicked() {
+                    let temps = tool
+                        .temps
+                        .iter()
+                        .map(|t| format!("{t}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.dib.cal.edit = Some((tool.clone(), temps));
+                }
+            });
+        });
+        ui.add_space(6.0);
+        // 1. set temperature
+        ui.label(RichText::new("1 · Set the station to").small().color(DIM));
+        ui.horizontal_wrapped(|ui| {
+            for &t in &tool.temps {
+                let on = self.dib.cal.set == Some(t);
+                let b = egui::Button::new(RichText::new(format!("{t:.0} °C")).size(15.0))
+                    .selected(on)
+                    .min_size(Vec2::new(78.0, 30.0));
+                let b = if on { b.fill(BLUE_BTN) } else { b };
+                if ui.add(b).clicked() {
+                    self.cal_pick_set(t);
+                }
+            }
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.dib.cal.other)
+                    .hint_text("other °C")
+                    .desired_width(70.0),
+            );
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                if let Ok(v) = self
+                    .dib
+                    .cal
+                    .other
+                    .trim()
+                    .trim_end_matches("°C")
+                    .trim()
+                    .parse::<f64>()
+                {
+                    self.cal_pick_set(v);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        // 2. live numbers
+        let set = self.dib.cal.set;
+        let diff = set.filter(|_| meas.is_finite()).map(|s| meas - s);
+        let diff_col = match diff {
+            Some(d) if d.abs() <= tool.tol => GREEN,
+            Some(_) => RED,
+            None => DIM,
+        };
+        ui.columns(3, |cols| {
+            let cell = |ui: &mut egui::Ui, label: &str, txt: String, c: Color32| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(0x14, 0x14, 0x14))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(label).small().color(DIM));
+                        ui.label(RichText::new(txt).size(24.0).monospace().color(c));
+                    });
+            };
+            cell(
+                &mut cols[0],
+                "Set",
+                set.map(|s| format!("{s:.0} °C")).unwrap_or("—".into()),
+                Color32::WHITE,
+            );
+            cell(
+                &mut cols[1],
+                "Measured",
+                if meas.is_finite() && connected {
+                    format!("{meas:.1} °C")
+                } else {
+                    "—".into()
+                },
+                CYAN,
+            );
+            cell(
+                &mut cols[2],
+                "Difference",
+                diff.map(|d| format!("{d:+.1} °C")).unwrap_or("—".into()),
+                diff_col,
+            );
+        });
+        ui.add_space(8.0);
+        // 3. heat-up timer
+        ui.label(RichText::new("2 · Heat up").small().color(DIM));
+        if let (Some(h), true) = (self.dib.cal.heat.as_mut(), meas.is_finite()) {
+            h.feed(now, meas, tool.tol);
+        }
+        ui.horizontal(|ui| {
+            let running = self.dib.cal.heat.is_some();
+            if ui
+                .add_enabled(
+                    set.is_some() && connected,
+                    egui::Button::new(if running {
+                        "Restart timer"
+                    } else {
+                        "Start heat-up timer"
+                    })
+                    .fill(if running {
+                        Color32::from_gray(45)
+                    } else {
+                        BLUE_BTN
+                    }),
+                )
+                .on_hover_text("Press when you turn the station on or change its temperature")
+                .clicked()
+            {
+                self.dib.cal.heat = Some(Heat {
+                    start: now,
+                    set: set.unwrap_or(0.0),
+                    peak: f64::MIN,
+                    ..Default::default()
+                });
+            }
+            if let Some(h) = &self.dib.cal.heat {
+                ui.label(
+                    RichText::new(format!("{:.0} s", now - h.start))
+                        .monospace()
+                        .size(16.0),
+                );
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        });
+        if let Some(h) = self.dib.cal.heat.clone() {
+            let fmt_s = |v: Option<f64>| v.map(|s| format!("{s:.0} s")).unwrap_or("…".into());
+            ui.horizontal(|ui| {
+                for (l, v, done) in [
+                    ("Reached", fmt_s(h.reached), h.reached.is_some()),
+                    (
+                        "Stable ±1 °C 10 s",
+                        fmt_s(h.stable_at),
+                        h.stable_at.is_some(),
+                    ),
+                    (
+                        "Overshoot",
+                        h.overshoot()
+                            .map(|o| format!("{o:.1} °C"))
+                            .unwrap_or("…".into()),
+                        h.reached.is_some(),
+                    ),
+                ] {
+                    egui::Frame::new()
+                        .fill(if done {
+                            Color32::from_rgb(0x13, 0x26, 0x1a)
+                        } else {
+                            Color32::from_gray(28)
+                        })
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(format!("{l}: {v}")).color(if done {
+                                GREEN
+                            } else {
+                                DIM
+                            }));
+                        });
+                }
+            });
+        }
+        ui.add_space(6.0);
+        let stable = self
+            .dib
+            .cal
+            .heat
+            .as_ref()
+            .is_some_and(|h| h.stable_at.is_some());
+        ui.horizontal(|ui| {
+            let b = egui::Button::new(RichText::new("Record point").strong())
+                .fill(if stable {
+                    BLUE_BTN
+                } else {
+                    Color32::from_gray(45)
+                })
+                .min_size(Vec2::new(120.0, 28.0));
+            let r = ui
+                .add_enabled(stable && set.is_some(), b)
+                .on_disabled_hover_text("Waits until the reading is stable (±1 °C for 10 s)");
+            if r.clicked() {
+                let h = self.dib.cal.heat.clone().unwrap_or_default();
+                let p = CalPoint {
+                    set: set.unwrap_or(0.0),
+                    measured: (meas * 10.0).round() / 10.0,
+                    heat_secs: h.reached,
+                    overshoot: h.overshoot(),
+                };
+                let note = format!("set {:.0} °C, diff {:+.1} °C", p.set, p.diff());
+                self.dib.cal.points.retain(|q| q.set != p.set);
+                self.dib.cal.points.push(p);
+                self.dib.cal.points.sort_by(|a, b| a.set.total_cmp(&b.set));
+                let line = tool.name.clone();
+                self.job_write("mark", &line, &note);
+                self.dib_toast(format!("Recorded {note}"), now);
+                // next temperature
+                if let Some(next) = tool
+                    .temps
+                    .iter()
+                    .find(|t| !self.dib.cal.points.iter().any(|p| p.set == **t))
+                {
+                    self.cal_pick_set(*next);
+                }
+            }
+            if !stable {
+                ui.label(
+                    RichText::new("enabled when the reading is stable")
+                        .small()
+                        .color(DIM),
+                );
+            }
+        });
+        ui.add_space(8.0);
+        // 4. results
+        ui.label(RichText::new("3 · Results").small().color(DIM));
+        let pts = self.dib.cal.points.clone();
+        egui::Grid::new("cal_results")
+            .striped(true)
+            .spacing([16.0, 4.0])
+            .show(ui, |ui| {
+                for h in ["Set", "Measured", "Diff", "Heat-up", "Overshoot", ""] {
+                    ui.label(RichText::new(h).small().strong());
+                }
+                ui.end_row();
+                for p in &pts {
+                    let ok = p.diff().abs() <= tool.tol;
+                    ui.label(format!("{:.0} °C", p.set));
+                    ui.label(RichText::new(format!("{:.1} °C", p.measured)).monospace());
+                    ui.label(
+                        RichText::new(format!("{:+.1}", p.diff()))
+                            .monospace()
+                            .color(if ok { GREEN } else { RED }),
+                    );
+                    ui.label(
+                        p.heat_secs
+                            .map(|s| format!("{s:.0} s"))
+                            .unwrap_or("—".into()),
+                    );
+                    ui.label(
+                        p.overshoot
+                            .map(|s| format!("{s:.1} °C"))
+                            .unwrap_or("—".into()),
+                    );
+                    ui.label(RichText::new(if ok { "Pass" } else { "Out" }).color(if ok {
+                        GREEN
+                    } else {
+                        RED
+                    }));
+                    ui.end_row();
+                }
+            });
+        if pts.is_empty() {
+            ui.label(RichText::new("No points yet").color(DIM));
+        }
+        if let Some(off) = suggested_offset(&pts) {
+            let all_ok = pts.iter().all(|p| p.diff().abs() <= tool.tol);
+            ui.label(if all_ok && off.abs() < 1.0 {
+                RichText::new("All points within tolerance · no offset needed").color(GREEN)
+            } else {
+                RichText::new(format!(
+                    "Suggested offset: {off:+.0} °C (enter it in the station's calibration menu)"
+                ))
+                .color(YELLOW)
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !pts.is_empty(),
+                    egui::Button::new("Save calibration").fill(BLUE_BTN),
+                )
+                .clicked()
+            {
+                let off = suggested_offset(&pts).unwrap_or(0.0);
+                let passed = pts.iter().all(|p| p.diff().abs() <= tool.tol);
+                let s = CalSession {
+                    date: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+                    points: pts.clone(),
+                    offset: off,
+                    passed,
+                };
+                if let Some(t) = self.dib.cal.tools.iter_mut().find(|t| t.id == tool.id) {
+                    t.sessions.push(s);
+                }
+                self.dib.cal.points.clear();
+                self.dib.cal.heat = None;
+                self.cal_save(now);
+                self.dib_toast(format!("Calibration saved for {}", tool.name), now);
+            }
+            if !pts.is_empty() && ui.button("Clear").clicked() {
+                self.dib.cal.points.clear();
+            }
+        });
+        ui.add_space(10.0);
+        // 5. history + drift
+        let tool = self.cal_tool().cloned().unwrap_or(tool);
+        ui.label(
+            RichText::new(format!("History · {} calibrations", tool.sessions.len()))
+                .small()
+                .color(DIM),
+        );
+        if tool.sessions.len() >= 2 {
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 70.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, 4.0, Color32::from_rgb(0x14, 0x14, 0x14));
+            let vals: Vec<f64> = tool.sessions.iter().map(|s| s.avg_diff()).collect();
+            let m = vals.iter().fold(tool.tol, |a, v| a.max(v.abs())) * 1.2;
+            let y = |v: f64| rect.center().y - (v / m) as f32 * (rect.height() / 2.0 - 6.0);
+            for band in [tool.tol, -tool.tol] {
+                p.line_segment(
+                    [
+                        egui::pos2(rect.left(), y(band)),
+                        egui::pos2(rect.right(), y(band)),
+                    ],
+                    Stroke::new(1.0, Color32::from_gray(60)),
+                );
+            }
+            p.line_segment(
+                [
+                    egui::pos2(rect.left(), y(0.0)),
+                    egui::pos2(rect.right(), y(0.0)),
+                ],
+                Stroke::new(1.0, Color32::from_gray(90)),
+            );
+            let n = vals.len();
+            let pts: Vec<egui::Pos2> = vals
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    egui::pos2(
+                        rect.left() + 10.0 + (rect.width() - 20.0) * i as f32 / (n - 1) as f32,
+                        y(*v),
+                    )
+                })
+                .collect();
+            p.add(egui::Shape::line(
+                pts.clone(),
+                Stroke::new(2.0, Color32::from_rgb(0xff, 0xcf, 0x9a)),
+            ));
+            for q in pts {
+                p.circle_filled(q, 3.0, Color32::from_rgb(0xff, 0xcf, 0x9a));
+            }
+            p.text(
+                rect.left_bottom() + Vec2::new(4.0, -2.0),
+                egui::Align2::LEFT_BOTTOM,
+                "drift (avg diff °C) · band = tolerance",
+                egui::FontId::proportional(10.0),
+                DIM,
+            );
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("cal_hist")
+            .max_height(ui.available_height() - 4.0)
+            .show(ui, |ui| {
+                for s in tool.sessions.iter().rev() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&s.date).monospace().small());
+                        ui.label(
+                            RichText::new(if s.passed { "Pass" } else { "Out" })
+                                .color(if s.passed { GREEN } else { RED }),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "avg {:+.1} °C · offset {:+.0}",
+                                s.avg_diff(),
+                                s.offset
+                            ))
+                            .small()
+                            .color(DIM),
+                        );
+                        ui.label(
+                            RichText::new(
+                                s.points
+                                    .iter()
+                                    .map(|p| format!("{:.0}:{:+.1}", p.set, p.diff()))
+                                    .collect::<Vec<_>>()
+                                    .join("  "),
+                            )
+                            .small()
+                            .color(DIM),
+                        );
+                    });
+                }
+            });
+    }
+
+    fn cal_pick_set(&mut self, t: f64) {
+        let c = &mut self.dib.cal;
+        if c.set != Some(t) {
+            c.set = Some(t);
+            c.heat = None;
+        }
+    }
+
+    /// Add / edit tool dialog.
+    pub(super) fn cal_dialogs(&mut self, ctx: &egui::Context, now: f64) {
+        let Some((mut t, mut temps)) = self.dib.cal.edit.take() else {
+            return;
+        };
+        let new = t.id == 0;
+        let mut keep = true;
+        let mut save = false;
+        let mut delete = false;
+        egui::Modal::new(egui::Id::new("cal_edit")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(
+                RichText::new(if new { "Add tool" } else { "Edit tool" })
+                    .size(18.0)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            egui::Grid::new("cal_edit_grid")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut t.name)
+                            .hint_text("Hakko FX-888D (bench 1)")
+                            .desired_width(280.0),
+                    );
+                    ui.end_row();
+                    ui.label("Type");
+                    let before = t.kind.clone();
+                    egui::ComboBox::from_id_salt("cal_kind")
+                        .selected_text(&t.kind)
+                        .width(280.0)
+                        .show_ui(ui, |ui| {
+                            for k in TYPES {
+                                ui.selectable_value(&mut t.kind, k.to_owned(), k);
+                            }
+                        });
+                    if t.kind != before {
+                        let (d, tol) = type_defaults(&t.kind);
+                        temps = d
+                            .iter()
+                            .map(|v| format!("{v}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        t.tol = tol;
+                    }
+                    ui.end_row();
+                    ui.label("Model");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut t.model)
+                            .hint_text("FX-888D")
+                            .desired_width(280.0),
+                    );
+                    ui.end_row();
+                    ui.label("Calibration temps");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut temps)
+                            .hint_text("300, 350, 400")
+                            .desired_width(280.0),
+                    );
+                    ui.end_row();
+                    ui.label("Tolerance ± °C");
+                    ui.add(
+                        egui::DragValue::new(&mut t.tol)
+                            .range(0.5..=50.0)
+                            .speed(0.5),
+                    );
+                    ui.end_row();
+                    ui.label("Recalibrate every");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut t.every_days).range(1..=365));
+                        ui.label("days");
+                    });
+                    ui.end_row();
+                    ui.label("Probe");
+                    egui::ComboBox::from_id_salt("cal_probe")
+                        .selected_text(&t.probe)
+                        .show_ui(ui, |ui| {
+                            for p in ["K-type", "PT100", "Tip thermometer (FG-100)"] {
+                                ui.selectable_value(&mut t.probe, p.to_owned(), p);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Notes");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut t.notes)
+                            .desired_rows(2)
+                            .desired_width(280.0),
+                    );
+                    ui.end_row();
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if !new {
+                    if self.dib.cal.confirm_delete {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Really delete?").color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(0x8b, 0, 0)),
+                            )
+                            .clicked()
+                        {
+                            delete = true;
+                        }
+                    } else if ui.button("Delete").clicked() {
+                        self.dib.cal.confirm_delete = true;
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            !t.name.trim().is_empty(),
+                            egui::Button::new("Save").fill(BLUE_BTN),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            });
+        });
+        if delete {
+            self.dib.cal.tools.retain(|x| x.id != t.id);
+            if self.dib.cal.selected == Some(t.id) {
+                self.dib.cal.selected = self.dib.cal.tools.first().map(|x| x.id);
+            }
+            self.dib.cal.confirm_delete = false;
+            self.cal_save(now);
+            self.dib_toast(format!("Deleted {}", t.name), now);
+            return;
+        }
+        if save {
+            let mut list: Vec<f64> = temps
+                .split([',', ' ', ';'])
+                .filter_map(|x| x.trim().parse().ok())
+                .collect();
+            list.sort_by(|a, b| a.total_cmp(b));
+            list.dedup();
+            t.temps = list;
+            t.name = t.name.trim().to_owned();
+            if new {
+                t.id = self.dib.cal.tools.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                self.dib.cal.selected = Some(t.id);
+                self.dib.cal.tools.push(t.clone());
+            } else if let Some(x) = self.dib.cal.tools.iter_mut().find(|x| x.id == t.id) {
+                *x = t.clone();
+            }
+            self.dib.cal.confirm_delete = false;
+            self.cal_save(now);
+            self.dib_toast(format!("Saved {}", t.name), now);
+            return;
+        }
+        if keep {
+            self.dib.cal.edit = Some((t, temps));
+        } else {
+            self.dib.cal.confirm_delete = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heat_reached_stable_overshoot() {
+        let mut h = Heat {
+            start: 0.0,
+            set: 350.0,
+            peak: f64::MIN,
+            ..Default::default()
+        };
+        let mut t = 0.0;
+        let mut temp = 25.0;
+        while t < 60.0 {
+            temp = if t < 20.0 {
+                25.0 + t * 17.0
+            } else if t < 24.0 {
+                358.0
+            } else {
+                351.0
+            };
+            h.feed(t, temp, 5.0);
+            t += 0.5;
+        }
+        let _ = temp;
+        assert!(h.reached.is_some_and(|r| (19.0..=20.0).contains(&r)));
+        assert!(h.stable_at.is_some_and(|s| s >= 34.0));
+        assert!((h.overshoot().unwrap() - 8.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn offset_and_due() {
+        let pts = vec![
+            CalPoint {
+                set: 300.0,
+                measured: 296.0,
+                heat_secs: None,
+                overshoot: None,
+            },
+            CalPoint {
+                set: 350.0,
+                measured: 344.0,
+                heat_secs: None,
+                overshoot: None,
+            },
+        ];
+        assert_eq!(suggested_offset(&pts), Some(5.0));
+        let mut t = Tool::default();
+        t.every_days = 30;
+        t.sessions.push(CalSession {
+            date: "2026-11-01 10:00".into(),
+            points: pts,
+            offset: 5.0,
+            passed: false,
+        });
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        assert_eq!(t.due_in(today), Some(3));
+        assert_eq!(type_defaults("Hot air station").1, 10.0);
+    }
 }

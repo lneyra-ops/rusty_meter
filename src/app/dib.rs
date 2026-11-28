@@ -122,6 +122,7 @@ pub struct DibUi {
     pub applied_view: Option<(bool, bool, bool)>,
     pub png_rect: Option<egui::Rect>,
     pub toast: Option<(String, f64)>,
+    pub cal: super::cal::CalUi,
 }
 
 impl Default for DibUi {
@@ -153,6 +154,7 @@ impl Default for DibUi {
             applied_view: None,
             png_rect: None,
             toast: None,
+            cal: super::cal::CalUi::default(),
         }
     }
 }
