@@ -55,6 +55,10 @@ pub struct JobSettings {
     pub keep_csv_days: u32,
     pub crash_prompt: bool,
     pub start_pinned: bool,
+    /// Recording is switched on every time the app starts.
+    pub rec_on_start: bool,
+    /// Full window size to come back to after the mini window.
+    pub full_size: Option<(f32, f32)>,
 }
 
 impl Default for JobSettings {
@@ -65,6 +69,8 @@ impl Default for JobSettings {
             folder: String::new(),
             rec_on: true,
             rec_every_ms: 1000,
+            rec_on_start: true,
+            full_size: None,
             clean_exit: true,
             diode_direct: false,
             mini: false,
@@ -110,6 +116,7 @@ pub fn default_folder() -> PathBuf {
 
 /// "7307" -> "BMP-WO-007307"; "bmp-wo-7307" -> "BMP-WO-007307".
 /// Returns the text unchanged (upper-cased) when it is not a work order number.
+#[allow(dead_code)]
 pub fn fix_wo(input: &str) -> String {
     fix_wo_with(input, WO_PREFIX, WO_DIGITS)
 }
@@ -143,6 +150,7 @@ pub fn fix_wo_with(input: &str, prefix: &str, digits_n: usize) -> String {
 }
 
 /// A work order is OK when empty, BMP-WO- + 6 digits, or a misc id.
+#[allow(dead_code)]
 pub fn wo_ok(wo: &str) -> bool {
     wo_ok_with(wo, WO_PREFIX, WO_DIGITS)
 }
@@ -391,7 +399,7 @@ pub fn scan_jobs(folder: &Path) -> Vec<JobInfo> {
             .modified()
             .map(chrono::DateTime::<Local>::from)
             .unwrap_or_else(|_| Local::now());
-        let (device, readings, marked) = read_job_file(&entry.path());
+        let (device, readings, marked) = read_job_file_cached(&entry.path(), &meta);
         match jobs.iter_mut().find(|j| j.wo == wo) {
             Some(j) => {
                 j.readings += readings;
@@ -419,6 +427,28 @@ pub fn scan_jobs(folder: &Path) -> Vec<JobInfo> {
 }
 
 /// (device, readings, marked) from one recording file.
+/// read_job_file, remembered per file until its size or time changes.
+fn read_job_file_cached(path: &Path, meta: &std::fs::Metadata) -> (String, u64, u64) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Key = (std::time::SystemTime, u64);
+    type Entry = (Key, (String, u64, u64));
+    static CACHE: Mutex<Option<HashMap<PathBuf, Entry>>> = Mutex::new(None);
+    let key: Key = (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len());
+    if let Ok(mut c) = CACHE.lock() {
+        let map = c.get_or_insert_with(HashMap::new);
+        if let Some((k, v)) = map.get(path) {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let v = read_job_file(path);
+        map.insert(path.to_path_buf(), (key, v.clone()));
+        return v;
+    }
+    read_job_file(path)
+}
+
 fn read_job_file(path: &Path) -> (String, u64, u64) {
     let Ok(mut rdr) = csv::ReaderBuilder::new().flexible(true).from_path(path) else {
         return (String::new(), 0, 0);

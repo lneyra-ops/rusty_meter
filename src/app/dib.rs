@@ -119,6 +119,7 @@ pub struct DibUi {
     pub recent_at: f64,
     pub init_done: bool,
     pub resume_prompt: bool,
+    pub resume_info: Option<(usize, String)>,
     pub applied_view: Option<(bool, bool, bool)>,
     pub png_rect: Option<egui::Rect>,
     pub toast: Option<(String, f64)>,
@@ -151,6 +152,7 @@ impl Default for DibUi {
             recent_at: -100.0,
             init_done: false,
             resume_prompt: false,
+            resume_info: None,
             applied_view: None,
             png_rect: None,
             toast: None,
@@ -191,14 +193,51 @@ impl super::MyApp {
             st.spacing.button_padding = Vec2::new(10.0, 5.0);
             st.spacing.interact_size.y = 26.0;
         });
-        self.dib.resume_prompt =
-            !self.job.clean_exit && self.job.crash_prompt && !self.job.wo.is_empty();
+        // A marker file exists while the app runs; if it is still there at
+        // start, the last run did not close normally.
+        let marker = self.dib_marker();
+        let crashed = marker.exists() || !self.job.clean_exit;
+        // The marker also holds the job that was open, which may be newer
+        // than the last settings save.
+        if let Ok(t) = std::fs::read_to_string(&marker) {
+            let mut l = t.lines().skip(1);
+            if let (Some(wo), Some(dev)) = (l.next(), l.next()) {
+                self.job.wo = wo.to_owned();
+                self.job.device = dev.to_owned();
+            }
+        }
+        self.dib.resume_prompt = crashed && self.job.crash_prompt && !self.job.wo.is_empty();
         self.job.clean_exit = false;
+        let _ = std::fs::create_dir_all(self.job.folder_path());
+        self.dib_write_marker();
+        if self.job.rec_on_start {
+            self.job.rec_on = true;
+        }
         if self.job.start_pinned {
             self.job.pinned = true;
         }
         self.dib_cleanup_old_csv();
         self.dib_reload_marks();
+    }
+
+    /// File that marks "the app is running" for this window profile.
+    pub(super) fn dib_marker(&self) -> std::path::PathBuf {
+        self.job
+            .folder_path()
+            .join(format!(".running-{}", job::file_part(&self.profile_name)))
+    }
+
+    /// Write the running marker with the open job (crash-safe job memory).
+    pub(super) fn dib_write_marker(&self) {
+        let _ = std::fs::write(
+            self.dib_marker(),
+            format!(
+                "{}\n{}\n{}\n",
+                std::process::id(),
+                self.job.wo,
+                self.job.device
+            ),
+        );
     }
 
     fn dib_cleanup_old_csv(&self) {
@@ -254,7 +293,10 @@ impl super::MyApp {
                 Vec2::new(480.0, 1000.0)
             }
         } else {
-            Vec2::new(1440.0, 940.0)
+            self.job
+                .full_size
+                .map(|(w, h)| Vec2::new(w, h))
+                .unwrap_or(Vec2::new(1440.0, 940.0))
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
     }
@@ -350,6 +392,11 @@ impl super::MyApp {
             })
             .clicked()
         {
+            if !mini {
+                if let Some(r) = ui.ctx().input(|i| i.viewport().inner_rect) {
+                    self.job.full_size = Some((r.width(), r.height()));
+                }
+            }
             self.job.mini = !mini;
         }
         if mini {
@@ -1655,6 +1702,7 @@ impl super::MyApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             self.job.clean_exit = true;
             self.job_on_close();
+            let _ = std::fs::remove_file(self.dib_marker());
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
             self.dib.settings_open = !self.dib.settings_open;
@@ -1736,18 +1784,24 @@ impl super::MyApp {
         let wo = self.job.wo.clone();
         let dev = self.job.device.clone();
         let path = self.job_csv_path();
-        let (rows, last) = std::fs::read_to_string(&path)
-            .map(|t| {
-                let n = t.lines().count().saturating_sub(1);
-                let last = t
-                    .lines()
-                    .last()
-                    .and_then(|l| l.split(',').next())
-                    .unwrap_or("")
-                    .to_owned();
-                (n, last)
+        let (rows, last) = self
+            .dib
+            .resume_info
+            .get_or_insert_with(|| {
+                std::fs::read_to_string(&path)
+                    .map(|t| {
+                        let n = t.lines().count().saturating_sub(1);
+                        let last = t
+                            .lines()
+                            .last()
+                            .and_then(|l| l.split(',').next())
+                            .unwrap_or("")
+                            .to_owned();
+                        (n, last)
+                    })
+                    .unwrap_or((0, String::new()))
             })
-            .unwrap_or((0, String::new()));
+            .clone();
         egui::Modal::new(egui::Id::new("resume_prompt")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.label(RichText::new("⚠ RustyMeter didn't close normally last time").color(Color32::from_rgb(0xff, 0xb3, 0x6b)));
@@ -1817,7 +1871,10 @@ impl super::MyApp {
                             if ui.button("Browse…").clicked() {
                                 if let Some(p) = rfd::FileDialog::new().set_directory(self.job.folder_path()).pick_folder() {
                                     self.job_ui.recorder.close();
+                                    let _ = std::fs::remove_file(self.dib_marker());
                                     self.job.folder = p.to_string_lossy().into_owned();
+                                    let _ = std::fs::create_dir_all(self.job.folder_path());
+                                    self.dib_write_marker();
                                     self.dib.recent_at = -100.0;
                                     self.dib_reload_marks();
                                 }
@@ -1842,7 +1899,8 @@ impl super::MyApp {
                         ui.label(RichText::new("Saves on this PC first (works offline), then copies when the folder is reachable.").small().color(DIM));
                     }
                     sec(ui, "Recording");
-                    ui.checkbox(&mut self.job.rec_on, "Record (always on when the app starts)");
+                    ui.checkbox(&mut self.job.rec_on, "Recording now");
+                    ui.checkbox(&mut self.job.rec_on_start, "Turn recording on every time the app starts");
                     let every = &mut self.job.rec_every_ms;
                     row(ui, "Save a row every", &mut |ui| {
                         egui::ComboBox::from_id_salt("rec_every").selected_text(format!("{} s", *every / 1000)).show_ui(ui, |ui| {

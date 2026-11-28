@@ -130,6 +130,10 @@ impl super::MyApp {
         self.job.wo = wo;
         self.job.device = device;
         if changed {
+            self.job_ui.saved = false;
+            if self.dib.init_done {
+                self.dib_write_marker();
+            }
             self.job_ui.recorder.close();
             // Same job, device typed or changed: keep one file by renaming today's file.
             let new_path = self.job_csv_path();
@@ -163,9 +167,13 @@ impl super::MyApp {
 
     /// Finish editing. Returns false (keeps editing) when the work order is wrong.
     fn job_finish_edit(&mut self, now: f64) -> bool {
-        let wo = job::fix_wo(&self.job_ui.edit_wo);
+        let wo = job::fix_wo_with(
+            &self.job_ui.edit_wo,
+            &self.job.wo_prefix,
+            self.job.wo_digits,
+        );
         self.job_ui.edit_wo = wo.clone();
-        if !job::wo_ok(&wo) {
+        if !job::wo_ok_with(&wo, &self.job.wo_prefix, self.job.wo_digits) && !job::is_misc_id(&wo) {
             self.job_ui.wo_error = true;
             self.job_ui.focus_next = 1;
             return false;
@@ -281,8 +289,17 @@ impl super::MyApp {
                                 self.job_ui.wo_error = false;
                             }
                             if r.lost_focus() && enter {
-                                self.job_ui.edit_wo = job::fix_wo(&self.job_ui.edit_wo);
-                                if job::wo_ok(&self.job_ui.edit_wo) {
+                                self.job_ui.edit_wo = job::fix_wo_with(
+                                    &self.job_ui.edit_wo,
+                                    &self.job.wo_prefix,
+                                    self.job.wo_digits,
+                                );
+                                if job::wo_ok_with(
+                                    &self.job_ui.edit_wo,
+                                    &self.job.wo_prefix,
+                                    self.job.wo_digits,
+                                ) || job::is_misc_id(&self.job_ui.edit_wo)
+                                {
                                     self.job_ui.focus_next = 2;
                                     self.job_ui.armed = [true, false];
                                 } else {
@@ -325,7 +342,11 @@ impl super::MyApp {
                             self.job_ui.edit_wo = w;
                             self.job_ui.edit_dev = d;
                             self.job_cancel_edit();
-                            self.job_toast("Work order not changed: use BMP-WO- + 6 digits", now);
+                            let msg = format!(
+                                "Work order not changed: use {} + {} digits",
+                                self.job.wo_prefix, self.job.wo_digits
+                            );
+                            self.job_toast(msg, now);
                         }
                     }
                 } else {
@@ -482,9 +503,10 @@ impl super::MyApp {
                     if self.job_ui.editing {
                         if self.job_ui.wo_error {
                             ui.label(
-                                RichText::new(
-                                    "⚠ Work order is BMP-WO- + 6 digits (or just type 7307)",
-                                )
+                                RichText::new(format!(
+                                    "⚠ Work order is {} + {} digits (or just type the number)",
+                                    self.job.wo_prefix, self.job.wo_digits
+                                ))
                                 .small()
                                 .color(RED),
                             );
@@ -621,14 +643,21 @@ impl super::MyApp {
                         let resp = ui
                             .horizontal(|ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(title).strong().color(if job::is_misc_id(&j.wo) { MISC_BLUE } else { YELLOW }));
-                                ui.label(&j.device);
+                                let q = self.job_ui.search.trim();
+                                let wo_q = if self.job_ui.scope == SearchScope::Device { "" } else { q };
+                                let dev_q = if self.job_ui.scope == SearchScope::WorkOrder { "" } else { q };
+                                let col = if job::is_misc_id(&j.wo) { MISC_BLUE } else { YELLOW };
+                                ui.add(egui::Label::new(highlight(&title, wo_q, col, true)).selectable(false));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.label(RichText::new(j.last.format("%a, %b %-d · %-I:%M %p").to_string()).small().color(DIM));
                                     ui.label(RichText::new(format!("{} readings · {} marked", j.readings, j.marked)).small().color(DIM));
                                     if cur {
                                         ui.label(RichText::new("open now").small().color(Color32::from_rgb(0x7f, 0xc7, 0xff)));
                                     }
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        ui.add(egui::Label::new(highlight(&j.device, dev_q, Color32::from_gray(225), false)).selectable(false).truncate())
+                                            .on_hover_text(&j.device);
+                                    });
                                 });
                             })
                             .response
@@ -636,8 +665,10 @@ impl super::MyApp {
                         if resp.hovered() {
                             ui.painter().rect_stroke(resp.rect, 4.0, egui::Stroke::new(1.0, Color32::from_gray(80)), egui::StrokeKind::Inside);
                         }
-                        if resp.clicked() {
+                        if resp.clicked() && !cur {
                             pick = Some((j.wo.clone(), j.device.clone()));
+                        } else if resp.clicked() {
+                            self.job_ui.open_dialog = false;
                         }
                         ui.separator();
                     }
@@ -724,4 +755,39 @@ impl super::MyApp {
     pub(super) fn job_mode_label(mode: MeterMode) -> &'static str {
         mode.button_label()
     }
+}
+
+/// Text with the part that matches `q` highlighted (digits-only query also
+/// matches inside the number, e.g. 7270 in BMP-WO-007270).
+fn highlight(text: &str, q: &str, color: Color32, strong: bool) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let font = egui::FontId::proportional(14.0);
+    let mut job = LayoutJob::default();
+    let normal = TextFormat {
+        font_id: font.clone(),
+        color,
+        ..Default::default()
+    };
+    let hit = TextFormat {
+        font_id: font,
+        color: Color32::BLACK,
+        background: Color32::from_rgb(0xff, 0xd1, 0x66),
+        ..Default::default()
+    };
+    let q = q.trim();
+    let pos = if q.is_empty() {
+        None
+    } else {
+        text.to_lowercase().find(&q.to_lowercase())
+    };
+    let _ = strong;
+    match pos {
+        Some(i) if text.is_char_boundary(i) && text.is_char_boundary(i + q.len()) => {
+            job.append(&text[..i], 0.0, normal.clone());
+            job.append(&text[i..i + q.len()], 0.0, hit);
+            job.append(&text[i + q.len()..], 0.0, normal);
+        }
+        _ => job.append(text, 0.0, normal),
+    }
+    job
 }

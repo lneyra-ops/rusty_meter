@@ -293,10 +293,12 @@ impl GraphState {
         }
         let t1 = self.view_end;
         let t0 = t1 - span;
+        let first = trace.partition_point(|p| p.0 < t0);
         let visible: Vec<(f64, f64)> = trace
-            .iter()
+            .range(first..)
             .copied()
-            .filter(|&(t, v)| t >= t0 && t <= t1 && v.is_finite() && v.abs() < 1e9)
+            .take_while(|&(t, _)| t <= t1)
+            .filter(|&(_, v)| v.is_finite() && v.abs() < 1e9)
             .collect();
         let stats = if visible.is_empty() {
             None
