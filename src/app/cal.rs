@@ -959,8 +959,10 @@ mod tests {
             },
         ];
         assert_eq!(suggested_offset(&pts), Some(5.0));
-        let mut t = Tool::default();
-        t.every_days = 30;
+        let mut t = Tool {
+            every_days: 30,
+            ..Default::default()
+        };
         t.sessions.push(CalSession {
             date: "2026-11-01 10:00".into(),
             points: pts,

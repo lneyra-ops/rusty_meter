@@ -414,7 +414,7 @@ pub fn scan_jobs(folder: &Path) -> Vec<JobInfo> {
             }),
         }
     }
-    jobs.sort_by(|a, b| b.last.cmp(&a.last));
+    jobs.sort_by_key(|j| std::cmp::Reverse(j.last));
     jobs
 }
 
