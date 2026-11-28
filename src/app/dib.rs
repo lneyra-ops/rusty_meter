@@ -122,7 +122,7 @@ pub struct DibUi {
     pub resume_info: Option<(usize, String)>,
     pub mode_changed_at: f64,
     pub hk_problems: Vec<(String, String)>,
-    pub applied_view: Option<(bool, bool, bool)>,
+    pub applied_view: Option<(bool, bool, bool, i32)>,
     pub png_rect: Option<egui::Rect>,
     pub toast: Option<(String, f64)>,
     pub cal: super::cal::CalUi,
@@ -283,13 +283,24 @@ impl super::MyApp {
 
     /// Window size / always-on-top for full vs mini.
     pub(super) fn dib_apply_view(&mut self, ctx: &egui::Context) {
-        let want = (self.job.mini, self.job.pinned, self.job.compact);
+        // the mini window is as tall as the screen it is on (minus the taskbar)
+        let monitor = ctx.input(|i| i.viewport().monitor_size);
+        let mon_h = monitor.map(|m| m.y.round() as i32).unwrap_or(0);
+        let want = (self.job.mini, self.job.pinned, self.job.compact, mon_h);
         if self.dib.applied_view == Some(want) {
             return;
         }
+        if self.job.mini
+            && !self.job.compact
+            && monitor.is_none()
+            && self.dib.applied_view.is_none()
+        {
+            return; // screen size not known yet: try again next frame
+        }
         let first = self.dib.applied_view.is_none();
+        let before = self.dib.applied_view;
         self.dib.applied_view = Some(want);
-        let (mini, pinned, compact) = want;
+        let (mini, pinned, compact, _) = want;
         let level = if mini && pinned {
             egui::WindowLevel::AlwaysOnTop
         } else {
@@ -299,11 +310,20 @@ impl super::MyApp {
         if first && !mini {
             return; // keep the size Windows remembered
         }
+        // only the screen changed while in the full window: leave it alone
+        if !mini && before.is_some_and(|b| !b.0 && b.2 == compact) {
+            return;
+        }
         let size = if mini {
             if compact {
                 Vec2::new(480.0, 260.0)
             } else {
-                Vec2::new(480.0, 1000.0)
+                // taskbar (~48) + title bar (~32) + a small gap
+                let h = monitor
+                    .map(|m| m.y - 92.0)
+                    .unwrap_or(900.0)
+                    .clamp(560.0, 1600.0);
+                Vec2::new(480.0, h)
             }
         } else {
             self.job
@@ -312,6 +332,17 @@ impl super::MyApp {
                 .unwrap_or(Vec2::new(1440.0, 940.0))
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        if mini && !compact {
+            // start at the top of the screen so the whole window is visible
+            if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+                if r.top() > 0.0 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                        r.left(),
+                        0.0,
+                    )));
+                }
+            }
+        }
     }
 
     /// Called once per graph tick from update: time-stamped trace for the graph.
@@ -991,9 +1022,12 @@ impl super::MyApp {
         ui.add_space(4.0);
         let rows = self.dib_hist_rows();
         let diode_table = label == "Diode" && !self.dib.hist_all;
-        let avail_h = (ui.available_height() - 40.0).max(200.0);
+        let avail_h = (ui.available_height() - 52.0).max(150.0);
         let header_h = 30.0;
-        let row_h = ((avail_h - header_h) / rows_per_page as f32).clamp(34.0, 64.0);
+        // fewer rows when there isn't room for readable ones (small screens, mini window)
+        let rows_per_page =
+            rows_per_page.min(((avail_h - header_h) / 36.0).floor().max(3.0) as usize);
+        let row_h = (avail_h - header_h) / rows_per_page as f32;
 
         // build display rows
         type DRow = history::Disp;
@@ -1019,6 +1053,7 @@ impl super::MyApp {
             .stroke(Stroke::new(1.0, Color32::from_gray(45)))
             .corner_radius(CornerRadius::same(4))
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.set_width(ui.available_width());
                 let w = ui.available_width();
                 // header
@@ -1544,7 +1579,7 @@ impl super::MyApp {
         } else {
             None
         };
-        let bottom = if compact { 0.0 } else { 46.0 };
+        let bottom = if compact { 30.0 } else { 70.0 };
         let h = (ui.available_height() - bottom).max(120.0);
         let hint = "Drag = measure · scroll = zoom · Shift+scroll or drag the time labels = go back · double-click = Live";
         let mut stats = None;
@@ -1582,7 +1617,7 @@ impl super::MyApp {
                 ui.label(
                     RichText::new(format!("{n} {}", v.map(f).unwrap_or("-".into())))
                         .monospace()
-                        .size(11.0)
+                        .size(13.0)
                         .color(Color32::from_gray(200)),
                 );
                 ui.add_space(8.0);
@@ -1720,7 +1755,23 @@ impl super::MyApp {
                 } else {
                     format!("Saving to {}", self.job_csv_path().display())
                 };
-                ui.label(RichText::new(txt).small().color(Color32::from_gray(110)));
+                let r = ui
+                    .add(
+                        egui::Label::new(RichText::new(txt).small().color(Color32::from_gray(140)))
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Open the folder");
+                if r.hovered() {
+                    ui.painter().line_segment(
+                        [r.rect.left_bottom(), r.rect.right_bottom()],
+                        Stroke::new(1.0, Color32::from_gray(140)),
+                    );
+                }
+                if r.clicked() {
+                    let file = self.job_csv_path();
+                    show_in_folder(&file, &self.job.folder_path());
+                }
             });
         });
         ui.add_space(4.0);
@@ -1796,7 +1847,7 @@ impl super::MyApp {
         ui.add_space(6.0);
         self.dib_mode_buttons(ui, false);
         ui.add_space(4.0);
-        let h = 250.0;
+        let h = (ui.available_height() * 0.42).clamp(220.0, 440.0);
         ui.allocate_ui(Vec2::new(ui.available_width(), h), |ui| {
             self.dib_center(ui, now, true);
         });
@@ -2560,6 +2611,22 @@ impl super::MyApp {
         }
         changed
     }
+}
+
+/// Open the folder in Explorer with the file selected (just the folder if
+/// the file isn't there yet).
+fn show_in_folder(file: &std::path::Path, folder: &std::path::Path) {
+    let _ = std::fs::create_dir_all(folder);
+    #[cfg(target_os = "windows")]
+    if file.exists() {
+        let _ = std::process::Command::new("explorer")
+            .arg("/select,")
+            .arg(file)
+            .spawn();
+        return;
+    }
+    let _ = file;
+    open_in_file_manager(folder);
 }
 
 fn open_in_file_manager(p: &std::path::Path) {

@@ -1078,9 +1078,6 @@ impl super::MyApp {
         // Dibary layout (everything except a power supply).
         if !self.scpi_is_psu {
             self.dib_push_trace(current_time);
-            if connect_now {
-                self.dib.conn_pop = true;
-            }
             self.show_dibary(ui, &mut connect_now);
             #[cfg(not(target_arch = "wasm32"))]
             {

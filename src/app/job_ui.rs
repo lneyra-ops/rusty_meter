@@ -469,14 +469,14 @@ impl super::MyApp {
                             secs / 60 % 60,
                             secs % 60
                         ))
-                        .monospace(),
+                        .monospace()
+                        .size(15.0),
                     );
                     if self.job.mini && !self.job_ui.editing {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add(
                                     egui::Button::new("Save")
-                                        .small()
                                         .fill(Color32::from_rgb(0x0b, 0x5d, 0x8a)),
                                 )
                                 .clicked()
@@ -484,7 +484,7 @@ impl super::MyApp {
                                 self.job_save(now);
                             }
                             if ui
-                                .small_button("Open")
+                                .button("Open")
                                 .on_hover_text("Open an earlier job")
                                 .clicked()
                             {
@@ -493,17 +493,13 @@ impl super::MyApp {
                                 self.job_ui.jobs = job::scan_jobs(&self.job.folder_path());
                             }
                             if ui
-                                .small_button("Misc")
+                                .button("Misc")
                                 .on_hover_text("Start a misc job (no work order)")
                                 .clicked()
                             {
                                 self.job_misc(now);
                             }
-                            if ui
-                                .small_button("New")
-                                .on_hover_text("Start a new job")
-                                .clicked()
-                            {
+                            if ui.button("New").on_hover_text("Start a new job").clicked() {
                                 self.job_new(now);
                             }
                         });
@@ -517,7 +513,7 @@ impl super::MyApp {
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default()
                     };
-                    ui.label(RichText::new(name).small().color(DIM))
+                    ui.label(RichText::new(name).size(13.0).color(DIM))
                         .on_hover_text(path.display().to_string());
                     if self.job_ui.editing {
                         if self.job_ui.wo_error {
@@ -526,38 +522,38 @@ impl super::MyApp {
                                     "⚠ Work order is {} + {} digits (or just type the number)",
                                     self.job.wo_prefix, self.job.wo_digits
                                 ))
-                                .small()
+                                .size(13.0)
                                 .color(RED),
                             );
                         } else {
                             ui.label(
                                 RichText::new("Enter = next / done · Esc = cancel")
-                                    .small()
+                                    .size(13.0)
                                     .color(Color32::from_rgb(0x99, 0xaa, 0xbb)),
                             );
                         }
                     } else if let Some(err) = &self.job_ui.recorder.last_error {
                         ui.label(
                             RichText::new(format!("⚠ Can't write the file: {err}"))
-                                .small()
+                                .size(13.0)
                                 .color(RED),
                         );
                     } else if !self.job.rec_on {
                         ui.label(
                             RichText::new("not recording – click STOPPED to start")
-                                .small()
+                                .size(13.0)
                                 .color(DIM),
                         );
                     } else if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
-                        ui.label(RichText::new("pick a tool to start").small().color(DIM));
+                        ui.label(RichText::new("pick a tool to start").size(13.0).color(DIM));
                     } else if self.job.rec_on
                         && self.connection_state != super::ConnectionState::Connected
                     {
-                        ui.label(RichText::new("waiting for the meter").small().color(DIM));
+                        ui.label(RichText::new("waiting for the meter").size(13.0).color(DIM));
                     } else if self.job_ui.saved {
-                        ui.label(RichText::new("saved").small().color(GREEN));
+                        ui.label(RichText::new("saved").size(13.0).color(GREEN));
                     } else {
-                        ui.label(RichText::new("recording to file").small().color(YELLOW));
+                        ui.label(RichText::new("recording to file").size(13.0).color(YELLOW));
                     }
                 });
             });

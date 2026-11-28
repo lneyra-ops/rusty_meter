@@ -189,21 +189,16 @@ impl GraphState {
     /// Toolbar: span, +/-, Live, scale, line width, Ref, PNG.
     pub fn toolbar(&mut self, ui: &mut egui::Ui, mode: &str, current: f64, now: f64) {
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(span_label(self.span()))
-                    .monospace()
-                    .small(),
-            );
-            if ui.small_button("+").on_hover_text("Zoom in").clicked() && self.span_idx > 0 {
+            ui.label(egui::RichText::new(span_label(self.span())).monospace());
+            if ui.button("+").on_hover_text("Zoom in").clicked() && self.span_idx > 0 {
                 self.span_idx -= 1;
             }
-            if ui.small_button("-").on_hover_text("Zoom out").clicked()
-                && self.span_idx + 1 < SPANS.len()
+            if ui.button("-").on_hover_text("Zoom out").clicked() && self.span_idx + 1 < SPANS.len()
             {
                 self.span_idx += 1;
             }
             let live = ui
-                .add(egui::Button::new(egui::RichText::new("Live").small()).selected(self.live))
+                .add(egui::Button::new("Live").selected(self.live))
                 .on_hover_text("Follow the newest reading");
             if live.clicked() {
                 self.live = true;
@@ -211,17 +206,14 @@ impl GraphState {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .small_button("PNG")
+                    .button("PNG")
                     .on_hover_text("Save the graph as an image")
                     .clicked()
                 {
                     self.want_png = Some(Rect::NOTHING);
                 }
                 let r = ui
-                    .add(
-                        egui::Button::new(egui::RichText::new("Ref").small())
-                            .selected(self.reference.is_some()),
-                    )
+                    .add(egui::Button::new("Ref").selected(self.reference.is_some()))
                     .on_hover_text("Reference line at the current value (click again to remove)");
                 if r.clicked() {
                     self.reference = if self.reference.is_some() || !current.is_finite() {
@@ -231,7 +223,7 @@ impl GraphState {
                     };
                 }
                 if ui
-                    .small_button(["Thin", "Mid", "Thick"][self.line_w % 3])
+                    .button(["Thin", "Mid", "Thick"][self.line_w % 3])
                     .on_hover_text("Line thickness")
                     .clicked()
                 {
@@ -279,8 +271,8 @@ impl GraphState {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 4.0, Color32::from_rgb(0x0d, 0x0d, 0x0d));
         let plot = Rect::from_min_max(
-            rect.min + Vec2::new(58.0, 8.0),
-            rect.max - Vec2::new(10.0, 22.0),
+            rect.min + Vec2::new(66.0, 10.0),
+            rect.max - Vec2::new(12.0, 26.0),
         );
         let axis_strip = Rect::from_min_max(
             Pos2::new(plot.left(), plot.bottom()),
@@ -340,7 +332,7 @@ impl GraphState {
         // grid + labels
         let grid = Stroke::new(1.0, Color32::from_gray(38));
         let txt = Color32::from_gray(140);
-        let font = FontId::monospace(11.0);
+        let font = FontId::monospace(13.0);
         for v in ticks(lo, hi, 5) {
             let y = y_of(v);
             painter.line_segment(
@@ -502,7 +494,7 @@ impl GraphState {
                 Pos2::new(plot.left() + 8.0, plot.top() + 6.0),
                 Align2::LEFT_TOP,
                 "PAUSED VIEW · double-click or Live to follow",
-                FontId::proportional(12.0),
+                FontId::proportional(14.0),
                 Color32::from_rgb(0xff, 0xa9, 0x4d),
             );
         }
@@ -536,7 +528,7 @@ impl GraphState {
                         .clamp(plot.left() + 150.0, plot.right() - 150.0),
                     plot.top() + 22.0,
                 );
-                let gal = painter.layout_no_wrap(s, FontId::proportional(12.0), Color32::WHITE);
+                let gal = painter.layout_no_wrap(s, FontId::proportional(14.0), Color32::WHITE);
                 let bg = Rect::from_center_size(pos, gal.size() + Vec2::new(12.0, 6.0));
                 painter.rect_filled(bg, 4.0, Color32::from_black_alpha(220));
                 painter.galley(bg.min + Vec2::new(6.0, 3.0), gal, Color32::WHITE);
@@ -562,7 +554,7 @@ impl GraphState {
                         Stroke::new(1.5, Color32::WHITE),
                     );
                     let s = format!("{} · -{}", fmt_val(v * k, unit), fmt_ago(now - tt));
-                    let gal = painter.layout_no_wrap(s, FontId::monospace(12.0), Color32::WHITE);
+                    let gal = painter.layout_no_wrap(s, FontId::monospace(14.0), Color32::WHITE);
                     let mut at = Pos2::new(x + 8.0, plot.top() + 40.0);
                     if at.x + gal.size().x > plot.right() {
                         at.x = x - 8.0 - gal.size().x;
