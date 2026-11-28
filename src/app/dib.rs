@@ -120,6 +120,7 @@ pub struct DibUi {
     pub init_done: bool,
     pub resume_prompt: bool,
     pub resume_info: Option<(usize, String)>,
+    pub mode_changed_at: f64,
     pub applied_view: Option<(bool, bool, bool)>,
     pub png_rect: Option<egui::Rect>,
     pub toast: Option<(String, f64)>,
@@ -153,6 +154,7 @@ impl Default for DibUi {
             init_done: false,
             resume_prompt: false,
             resume_info: None,
+            mode_changed_at: -100.0,
             applied_view: None,
             png_rect: None,
             toast: None,
@@ -305,6 +307,7 @@ impl super::MyApp {
     pub(super) fn dib_push_trace(&mut self, now: f64) {
         let label = self.dib_mode_label();
         if label != self.dib.trace_mode {
+            self.dib.mode_changed_at = now;
             self.dib.trace.clear();
             self.dib.trace_mode = label;
             self.dib.graph.reference = None;
@@ -336,6 +339,10 @@ impl super::MyApp {
 
     /// Save the reading under the line being probed.
     pub(super) fn dib_mark(&mut self, now: f64) {
+        if now - self.dib.mode_changed_at < 2.5 {
+            self.dib_toast("Wait a moment – the meter is still switching modes", now);
+            return;
+        }
         if !self.curr_meas.is_finite() {
             self.dib_toast("No reading to mark yet", now);
             return;
@@ -1820,7 +1827,7 @@ impl super::MyApp {
             .default_width(400.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().min_scrolled_height(ctx.content_rect().height() - 150.0).max_height(ctx.content_rect().height() - 150.0).show(ui, |ui| {
-                    ui.set_width(390.0);
+                    ui.set_width(372.0);
                     let sec = |ui: &mut egui::Ui, t: &str| {
                         ui.add_space(10.0);
                         ui.label(RichText::new(t.to_uppercase()).size(10.5).color(Color32::from_gray(130)));

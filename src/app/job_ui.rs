@@ -106,6 +106,9 @@ impl super::MyApp {
         if !self.job.rec_on || !live || !self.curr_meas.is_finite() || self.scpi_is_psu {
             return;
         }
+        if now - self.dib.mode_changed_at < 2.5 || self.dib_mode_label() != self.dib.trace_mode {
+            return; // the first reading after a mode change can still be the old mode
+        }
         if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
             return; // calibration: nothing to record until a tool is picked
         }

@@ -366,7 +366,15 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
             let point = if m.line.is_empty() {
                 tr.t("(no name)", "(sin nombre)")
             } else if m.is_diode() {
-                format!("{} ({})", m.line, m.diode_type)
+                format!(
+                    "{} ({})",
+                    m.line,
+                    if m.is_direct() {
+                        tr.t("Direct", "Directo")
+                    } else {
+                        tr.t("Indirect", "Indirecto")
+                    }
+                )
             } else {
                 m.line.clone()
             };
