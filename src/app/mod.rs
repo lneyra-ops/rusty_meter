@@ -25,15 +25,20 @@ use crate::scpi_macro::{
 // Submodules for split impl blocks
 #[cfg(not(target_arch = "wasm32"))]
 mod agent;
+mod cal;
+mod dib;
+mod dib_graph;
 mod graph;
 #[cfg(not(target_arch = "wasm32"))]
 mod hid;
+pub mod history;
 pub mod job;
 mod job_ui;
 mod macros;
 #[cfg(not(target_arch = "wasm32"))]
 mod profile_ui;
 mod recording;
+mod report;
 mod serial;
 mod settings;
 mod ui;
@@ -367,6 +372,8 @@ pub struct MyApp {
     #[serde(skip)]
     job_ui: job_ui::JobUi,
     #[serde(skip)]
+    dib: dib::DibUi,
+    #[serde(skip)]
     plot_dock_state: DockState<ui::PlotTab>, // Dock state for plot tabs
     /// Serve live readings on 127.0.0.1. Off until the user enables it.
     #[serde(default)]
@@ -587,6 +594,7 @@ impl Default for MyApp {
             graph_config: graph::GraphConfig::default(),     // Default graph config
             job: job::JobSettings::default(),
             job_ui: job_ui::JobUi::default(),
+            dib: dib::DibUi::default(),
             plot_dock_state: DockState::new(vec![]), // Initialize empty, populated in update
             mode_display_settings: HashMap::default(),
             agent_listen: false,

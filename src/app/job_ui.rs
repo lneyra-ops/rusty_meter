@@ -8,7 +8,7 @@ use super::job::{self, JobInfo, Recorder, Row, SearchScope};
 use crate::multimeter::MeterMode;
 
 const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
-const MISC_BLUE: Color32 = Color32::from_rgb(0x9e, 0xcb, 0xff);
+pub const MISC_BLUE: Color32 = Color32::from_rgb(0x9e, 0xcb, 0xff);
 const DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
 const RED: Color32 = Color32::from_rgb(0xff, 0x80, 0x80);
 const GREEN: Color32 = Color32::from_rgb(0x7e, 0xe2, 0xa8);
@@ -63,7 +63,15 @@ impl super::MyApp {
             shown: format!("{} {}", shown_v.trim(), shown_u).trim().to_owned(),
             line: line.to_owned(),
             note: note.to_owned(),
-            diode_type: String::new(),
+            diode_type: if self.metermode == MeterMode::Diod {
+                if self.job.diode_direct {
+                    "Direct".to_owned()
+                } else {
+                    "Indirect".to_owned()
+                }
+            } else {
+                String::new()
+            },
             wo: self.job.wo.clone(),
             device: self.job.device.clone(),
         }
@@ -160,6 +168,7 @@ impl super::MyApp {
     }
 
     fn job_new(&mut self, now: f64) {
+        self.job_before_switch();
         self.job_ui.recorder.close();
         self.job_set(String::new(), String::new(), now);
         self.job_toast("New job – type the work order", now);
@@ -167,6 +176,7 @@ impl super::MyApp {
     }
 
     fn job_misc(&mut self, now: f64) {
+        self.job_before_switch();
         let today = chrono::Local::now().date_naive();
         let jobs = job::scan_jobs(&self.job.folder_path());
         let mut used: Vec<String> = jobs.into_iter().map(|j| j.wo).collect();
@@ -177,11 +187,16 @@ impl super::MyApp {
         self.job_start_edit(true);
     }
 
-    fn job_save(&mut self, now: f64) {
+    pub(super) fn job_save(&mut self, now: f64) {
         self.job_ui.recorder.close();
         self.job_ui.saved = true;
-        let path = self.job_csv_path();
-        self.job_toast(format!("Saved · {}", path.display()), now);
+        match self.job_make_report(true) {
+            Some(p) => self.job_toast(format!("Saved · {}", p.display()), now),
+            None => {
+                let path = self.job_csv_path();
+                self.job_toast(format!("Saved · {}", path.display()), now)
+            }
+        }
     }
 
     /// Text box: first click selects all, next click places the cursor.
@@ -312,11 +327,28 @@ impl super::MyApp {
                     } else {
                         self.job.device.clone()
                     };
-                    let row = ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(title).size(size).strong().color(color))
+                    let mini = self.job.mini;
+                    let connected = self.connection_state == super::ConnectionState::Connected;
+                    let draw = |ui: &mut egui::Ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(title).size(size).strong().color(color),
+                                )
                                 .selectable(false),
-                        );
+                            );
+                            if mini {
+                                let (r, _) = ui.allocate_exact_size(
+                                    egui::vec2(12.0, 12.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(
+                                    r.center(),
+                                    5.0,
+                                    if connected { GREEN } else { RED },
+                                );
+                            }
+                        });
                         ui.add(
                             egui::Label::new(RichText::new(dev).size(16.0).color(
                                 if self.job.device.is_empty() {
@@ -325,9 +357,15 @@ impl super::MyApp {
                                     Color32::from_gray(230)
                                 },
                             ))
-                            .selectable(false),
+                            .selectable(false)
+                            .truncate(),
                         );
-                    });
+                    };
+                    let row = if mini {
+                        ui.vertical(draw)
+                    } else {
+                        ui.horizontal(draw)
+                    };
                     let resp = ui
                         .interact(
                             row.response.rect,
@@ -378,6 +416,44 @@ impl super::MyApp {
                         ))
                         .monospace(),
                     );
+                    if self.job.mini && !self.job_ui.editing {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new("Save")
+                                        .small()
+                                        .fill(Color32::from_rgb(0x0b, 0x5d, 0x8a)),
+                                )
+                                .clicked()
+                            {
+                                self.job_save(now);
+                            }
+                            if ui
+                                .small_button("Open")
+                                .on_hover_text("Open an earlier job")
+                                .clicked()
+                            {
+                                self.job_ui.open_dialog = true;
+                                self.job_ui.search.clear();
+                                self.job_ui.jobs = job::scan_jobs(&self.job.folder_path());
+                            }
+                            if ui
+                                .small_button("Misc")
+                                .on_hover_text("Start a misc job (no work order)")
+                                .clicked()
+                            {
+                                self.job_misc(now);
+                            }
+                            if ui
+                                .small_button("New")
+                                .on_hover_text("Start a new job")
+                                .clicked()
+                            {
+                                self.job_new(now);
+                            }
+                        });
+                        return;
+                    }
                     let path = self.job_csv_path();
                     let name = path
                         .file_name()
@@ -412,13 +488,17 @@ impl super::MyApp {
                     {
                         ui.label(RichText::new("waiting for the meter").small().color(DIM));
                     } else if self.job_ui.saved {
-                        ui.label(RichText::new("✓ saved").small().color(GREEN));
+                        ui.label(RichText::new("saved").small().color(GREEN));
                     } else {
                         ui.label(RichText::new("recording to file").small().color(YELLOW));
                     }
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.dib_header_right(ui, now);
+                if self.job.mini || self.metermode == MeterMode::Temp {
+                    return;
+                }
                 if ui
                     .add(egui::Button::new("Save").fill(Color32::from_rgb(0x0b, 0x5d, 0x8a)))
                     .on_hover_text("Save this job now")
@@ -547,15 +627,47 @@ impl super::MyApp {
                 ui.label(RichText::new("Opening a job switches the title and recording file to it; new readings are added to it.").small().color(DIM));
             });
         if let Some((wo, dev)) = pick {
-            self.job_ui.editing = false;
-            self.job_set(wo.clone(), dev, now);
-            self.job_toast(format!("Opened {wo}"), now);
+            self.job_open(wo, dev, now);
             open = false;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             open = false;
         }
         self.job_ui.open_dialog = open;
+    }
+
+    pub(super) fn job_row_pub(&self, kind: &'static str, line: &str, note: &str) -> Row {
+        self.job_row(kind, line, note)
+    }
+    pub(super) fn job_new_pub(&mut self, now: f64) {
+        self.job_new(now);
+    }
+    pub(super) fn job_misc_pub(&mut self, now: f64) {
+        self.job_misc(now);
+    }
+    /// Open an earlier job (keeps recording into its file).
+    pub(super) fn job_open(&mut self, wo: String, dev: String, now: f64) {
+        self.job_before_switch();
+        self.job_ui.editing = false;
+        self.job_set(wo.clone(), dev, now);
+        self.job_toast(format!("Opened {wo}"), now);
+    }
+    /// The app is closing.
+    pub(super) fn job_on_close(&mut self) {
+        if self.job.report_when == 0 {
+            self.job_make_report(false);
+        }
+        self.job_ui.recorder.close();
+    }
+    /// Before switching to another job: report for the one we leave.
+    pub(super) fn job_before_switch(&mut self) {
+        if self.job.report_when <= 1 && !self.job.wo.is_empty() {
+            self.job_make_report(false);
+        }
+    }
+    /// Make the Excel report for the open job. Returns the path on success.
+    pub(super) fn job_make_report(&mut self, _manual: bool) -> Option<std::path::PathBuf> {
+        None
     }
 
     /// Mode label used in rows.

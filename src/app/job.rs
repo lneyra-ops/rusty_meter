@@ -29,8 +29,32 @@ pub struct JobSettings {
     pub rec_on: bool,
     /// One automatic row every this many ms.
     pub rec_every_ms: u64,
-    /// The app closed normally last time (used for the crash prompt later).
+    /// The app closed normally last time (used for the crash prompt).
     pub clean_exit: bool,
+    /// Diode: measuring Direct (black probe on ground) instead of Indirect.
+    pub diode_direct: bool,
+    /// Mini window instead of the full window.
+    pub mini: bool,
+    /// Mini window: always on top.
+    pub pinned: bool,
+    /// Mini window: compact view (reading only).
+    pub compact: bool,
+    /// Graph memory in seconds (10 min / 1 h / 8 h).
+    pub keep_secs: u64,
+    pub rows_per_page: usize,
+    pub wo_prefix: String,
+    pub wo_digits: usize,
+    /// "en", "en+es" or "es"
+    pub report_lang: String,
+    pub report_shop: String,
+    /// 0 = job change + app close, 1 = job change only, 2 = only when I press Save
+    pub report_when: u8,
+    pub net_copy: bool,
+    pub net_folder: String,
+    /// 0 = forever, else days to keep CSV files
+    pub keep_csv_days: u32,
+    pub crash_prompt: bool,
+    pub start_pinned: bool,
 }
 
 impl Default for JobSettings {
@@ -42,6 +66,22 @@ impl Default for JobSettings {
             rec_on: true,
             rec_every_ms: 1000,
             clean_exit: true,
+            diode_direct: false,
+            mini: false,
+            pinned: true,
+            compact: false,
+            keep_secs: 3600,
+            rows_per_page: 10,
+            wo_prefix: WO_PREFIX.to_owned(),
+            wo_digits: WO_DIGITS,
+            report_lang: "en".to_owned(),
+            report_shop: "Dibary Belmopan · Repair Lab".to_owned(),
+            report_when: 0,
+            net_copy: false,
+            net_folder: String::new(),
+            keep_csv_days: 0,
+            crash_prompt: true,
+            start_pinned: true,
         }
     }
 }
@@ -71,39 +111,49 @@ pub fn default_folder() -> PathBuf {
 /// "7307" -> "BMP-WO-007307"; "bmp-wo-7307" -> "BMP-WO-007307".
 /// Returns the text unchanged (upper-cased) when it is not a work order number.
 pub fn fix_wo(input: &str) -> String {
+    fix_wo_with(input, WO_PREFIX, WO_DIGITS)
+}
+
+/// Like `fix_wo` with your own prefix and number of digits.
+pub fn fix_wo_with(input: &str, prefix: &str, digits_n: usize) -> String {
+    let prefix = prefix.trim().to_uppercase();
     let v = input.trim().to_uppercase();
-    if v.is_empty() {
+    if v.is_empty() || is_misc_id(&v) {
         return v;
     }
-    if is_misc_id(&v) {
-        return v;
-    }
-    let rest = v
-        .strip_prefix("BMP-WO-")
-        .or_else(|| v.strip_prefix("BMPWO"))
-        .or_else(|| v.strip_prefix("BMP-WO"))
-        .or_else(|| v.strip_prefix("BMPWO-"))
-        .unwrap_or(&v);
+    let squash = |s: &str| s.replace('-', "");
+    let rest: String = if !prefix.is_empty() && v.starts_with(&prefix) {
+        v[prefix.len()..].to_owned()
+    } else if !prefix.is_empty() && squash(&v).starts_with(&squash(&prefix)) {
+        squash(&v)[squash(&prefix).len()..].to_owned()
+    } else {
+        v.clone()
+    };
+    let rest = rest.trim_start_matches('-');
     let digits = rest.trim_start_matches('0');
     let digits = if digits.is_empty() && !rest.is_empty() {
         "0"
     } else {
         digits
     };
-    if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) && digits.len() <= WO_DIGITS {
-        return format!("{WO_PREFIX}{:0>width$}", digits, width = WO_DIGITS);
+    if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) && digits.len() <= digits_n {
+        return format!("{prefix}{:0>width$}", digits, width = digits_n);
     }
     v
 }
 
 /// A work order is OK when empty, BMP-WO- + 6 digits, or a misc id.
 pub fn wo_ok(wo: &str) -> bool {
+    wo_ok_with(wo, WO_PREFIX, WO_DIGITS)
+}
+
+pub fn wo_ok_with(wo: &str, prefix: &str, digits_n: usize) -> bool {
     let wo = wo.trim();
     if wo.is_empty() || is_misc_id(wo) {
         return true;
     }
-    match wo.strip_prefix(WO_PREFIX) {
-        Some(d) => d.len() == WO_DIGITS && d.chars().all(|c| c.is_ascii_digit()),
+    match wo.strip_prefix(prefix.trim().to_uppercase().as_str()) {
+        Some(d) => d.len() == digits_n && d.chars().all(|c| c.is_ascii_digit()),
         None => false,
     }
 }
@@ -179,7 +229,11 @@ pub fn wo_from_name(name: &str) -> Option<String> {
     let first = stem.split('_').next()?;
     if first == "NO-WO" {
         Some(String::new())
-    } else if wo_ok(first) {
+    } else if is_misc_id(first)
+        || (first.len() >= 3
+            && first.chars().any(|c| c.is_ascii_digit())
+            && first.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    {
         Some(first.to_owned())
     } else {
         None
@@ -434,6 +488,8 @@ mod tests {
         assert_eq!(fix_wo("1234567"), "1234567");
         assert_eq!(fix_wo(""), "");
         assert_eq!(fix_wo("misc-261128-01"), "MISC-261128-01");
+        assert_eq!(fix_wo("bmpwo7307"), "BMP-WO-007307");
+        assert_eq!(fix_wo_with("55", "RL-", 4), "RL-0055");
     }
 
     #[test]
@@ -477,6 +533,7 @@ mod tests {
         );
         assert_eq!(wo_from_name("NO-WO_2026-11-28.csv").as_deref(), Some(""));
         assert_eq!(wo_from_name("notes.csv"), None);
+        assert_eq!(wo_from_name("History-export.csv"), None);
     }
 
     #[test]

@@ -490,6 +490,408 @@ impl super::MyApp {
         });
     }
 
+    /// Sampling rate, range, beeper and auto-scale controls.
+    pub(super) fn show_meter_options(&mut self, ui: &mut egui::Ui) {
+        if self.is_read_only() {
+            ui.label(egui::RichText::new("Range controlled on device").italics());
+            self.show_cont_diod_threshold_sliders(ui, false);
+        } else {
+            let ratebox = egui::ComboBox::from_label("Sampling Rate").show_index(
+                ui,
+                &mut self.curr_rate,
+                self.ratecmd.len(),
+                |i| self.ratecmd.get_opt(i).0,
+            );
+            if ratebox.changed() {
+                self.confstring = self
+                    .ratecmd
+                    .gen_scpi(self.ratecmd.get_opt(self.curr_rate).0);
+                self.queue_scpi(self.confstring.clone(), true);
+                if self.value_debug {
+                    println!("Selected Rate changed: {}", self.confstring);
+                }
+            }
+            if let Some(rangecmd) = &self.rangecmd {
+                let rangebox = egui::ComboBox::from_label("Range").show_index(
+                    ui,
+                    &mut self.curr_range,
+                    rangecmd.len(),
+                    |i| rangecmd.get_opt(i).0,
+                );
+                if rangebox.changed() {
+                    self.meter_auto_range = self.curr_range == 0;
+                    self.confstring = rangecmd.gen_scpi(rangecmd.get_opt(self.curr_range).0);
+                    self.queue_scpi(self.confstring.clone(), true);
+                    if self.value_debug {
+                        println!("Selected Range changed: {}", self.confstring);
+                    }
+                }
+            }
+            // Beeper + thresholds for SCPI CONT/DIOD
+            if self.metermode == MeterMode::Cont || self.metermode == MeterMode::Diod {
+                let mut beeper = self.beeper_enabled;
+                if ui.checkbox(&mut beeper, "Beeper").changed() {
+                    self.beeper_enabled = beeper;
+                    self.queue_scpi(
+                        if beeper {
+                            "SYST:BEEP:STATe ON\n"
+                        } else {
+                            "SYST:BEEP:STATe OFF\n"
+                        },
+                        true,
+                    );
+                }
+                self.show_cont_diod_threshold_sliders(ui, true);
+            }
+        }
+
+        // SI-based meters (SCPI, 86E): same auto-scale control.
+        // LCD/HID Victors use fixed glass text / no magnitude auto-scale.
+        let show_auto_scale = match self.connection_type {
+            #[cfg(not(target_arch = "wasm32"))]
+            super::ConnectionType::Victor86bcdSerial | super::ConnectionType::VictorHid => false,
+            _ => true,
+        };
+        if show_auto_scale {
+            let mut auto_scale = self.auto_scale_units(&self.metermode);
+            if ui
+                .checkbox(&mut auto_scale, "Auto-scale units")
+                .on_hover_text("Auto scale values and show prefixed units like mV/mΩ/kΩ")
+                .changed()
+            {
+                self.set_auto_scale_units(self.metermode, auto_scale);
+            }
+        }
+    }
+
+    /// Value and unit as the big display shows them.
+    pub(super) fn lcd_text(&self) -> (String, String) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (formatted_value, display_unit) = {
+            // 86B/C/D only: glass text from segment decode.
+            let lcd_override = if self.connection_type == super::ConnectionType::Victor86bcdSerial
+                && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
+                && !self.victor_lcd_display.is_empty()
+            {
+                Some((self.victor_lcd_display.as_str(), self.curr_unit.as_str()))
+            } else {
+                None
+            };
+            // 86B/C/D: lcd_override. HID: no auto-scale.
+            // SCPI: format_measurement(auto_scale).
+            // 86E: ON → SI + magnitude auto; OFF → decoder unit (meter range).
+            let auto_scale = match self.connection_type {
+                super::ConnectionType::Victor86bcdSerial | super::ConnectionType::VictorHid => {
+                    false
+                }
+                _ => self.auto_scale_units(&self.metermode),
+            };
+            let (formatted_value, mut display_unit) = {
+                let use_meter_unit = self.connection_type == super::ConnectionType::Victor86eSerial
+                    && !auto_scale
+                    && !self.curr_unit.is_empty()
+                    && self.curr_meas.is_finite()
+                    && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode);
+
+                if use_meter_unit {
+                    // What the meter “sends” as unit for this range.
+                    let scaled =
+                        crate::victor_es519xx::si_to_meter_unit(self.curr_meas, &self.curr_unit);
+                    let (num, _) = format_measurement(
+                        scaled,
+                        10,
+                        1_000_000.0,
+                        0.000001,
+                        &self.metermode,
+                        false,
+                        None,
+                    );
+                    (num, self.curr_unit.clone())
+                } else {
+                    format_measurement(
+                        self.curr_meas,
+                        10,
+                        1_000_000.0,
+                        0.000001,
+                        &self.metermode,
+                        auto_scale,
+                        lcd_override,
+                    )
+                }
+            };
+            // Temp unit from decoder (°C / °F); formatter defaults to °C.
+            if self.metermode == MeterMode::Temp && !self.curr_unit.is_empty() {
+                display_unit = self.curr_unit.clone();
+            }
+            (formatted_value, display_unit)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (formatted_value, display_unit) = format_measurement(
+            self.curr_meas,
+            10,
+            1_000_000.0,
+            0.000001,
+            &self.metermode,
+            self.auto_scale_units(&self.metermode),
+            None,
+        );
+
+        (formatted_value, display_unit)
+    }
+
+    /// Connection type, port and Connect/Disconnect (plus status line).
+    pub(super) fn show_connection_block(
+        &mut self,
+        ui: &mut egui::Ui,
+        connect_now: &mut bool,
+        compact: bool,
+    ) {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    if !compact {
+                        self.show_profile_combo(ui);
+                        ui.separator();
+                    }
+                    ui.label("Connection:");
+                    egui::ComboBox::from_id_salt("connection_type")
+                        .selected_text(match self.connection_type {
+                            super::ConnectionType::ScpiSerial => "SCPI Serial (OWON)",
+                            super::ConnectionType::VictorHid => "Victor USB HID (86B/C/D)",
+                            super::ConnectionType::Victor86bcdSerial => "Victor Serial (86B/C/D)",
+                            super::ConnectionType::Victor86eSerial => "Victor Serial (86E)",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.connection_type,
+                                super::ConnectionType::ScpiSerial,
+                                "SCPI Serial (OWON)",
+                            );
+                            ui.selectable_value(
+                                &mut self.connection_type,
+                                super::ConnectionType::VictorHid,
+                                "Victor USB HID (86B/C/D)",
+                            );
+                            ui.selectable_value(
+                                &mut self.connection_type,
+                                super::ConnectionType::Victor86bcdSerial,
+                                "Victor Serial (86B/C/D)",
+                            );
+                            ui.selectable_value(
+                                &mut self.connection_type,
+                                super::ConnectionType::Victor86eSerial,
+                                "Victor Serial (86E)",
+                            );
+                        });
+                }
+
+                match self.connection_type {
+                    #[cfg(target_arch = "wasm32")]
+                    super::ConnectionType::ScpiSerial => {
+                        ui.label("Serial port:");
+                        ui.add(
+                            DropDownBox::from_iter(
+                                &self.portlist,
+                                "portlistbox",
+                                &mut self.serial_port,
+                                |ui, text| ui.selectable_label(false, text),
+                            )
+                            .desired_width(150.0)
+                            .select_on_focus(true)
+                            .filter_by_input(false),
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    super::ConnectionType::ScpiSerial
+                    | super::ConnectionType::Victor86bcdSerial
+                    | super::ConnectionType::Victor86eSerial => {
+                        ui.label("Serial port:");
+                        ui.add(
+                            DropDownBox::from_iter(
+                                &self.portlist,
+                                "portlistbox",
+                                &mut self.serial_port,
+                                |ui, text| ui.selectable_label(false, text),
+                            )
+                            .desired_width(150.0)
+                            .select_on_focus(true)
+                            .filter_by_input(false),
+                        );
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    super::ConnectionType::VictorHid => {
+                        ui.label("HID device:");
+                        let mut selected_idx = self
+                            .hid_devicelist
+                            .iter()
+                            .position(|(path, _)| path == &self.hid_device_path)
+                            .unwrap_or(0);
+                        egui::ComboBox::from_id_salt("hid_devicelist")
+                            .selected_text(
+                                self.hid_devicelist
+                                    .get(selected_idx)
+                                    .map(|(_, l)| l.as_str())
+                                    .unwrap_or("No Victor device found"),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (idx, (path, label)) in self.hid_devicelist.iter().enumerate() {
+                                    if ui.selectable_value(&mut selected_idx, idx, label).clicked()
+                                    {
+                                        self.hid_device_path = path.clone();
+                                    }
+                                }
+                            });
+                        if let Some((path, _)) = self.hid_devicelist.get(selected_idx) {
+                            self.hid_device_path = path.clone();
+                        }
+                        if ui.button("Refresh").clicked() {
+                            self.refresh_hid_devices();
+                        }
+                    }
+                }
+
+                match self.connection_state {
+                    super::ConnectionState::Disconnected => {
+                        if ui.button("Connect").clicked() || *connect_now {
+                            *connect_now = false;
+                            self.connection_state = super::ConnectionState::Connecting;
+                            self.connection_error = None;
+
+                            match self.connection_type {
+                                super::ConnectionType::ScpiSerial => {
+                                    match mio_serial::new(&self.serial_port, self.baud_rate)
+                                        .open_native_async()
+                                    {
+                                        Ok(serial) => {
+                                            self.serial = Some(serial);
+                                            if let Some(ref mut serial) = self.serial {
+                                                let _ = serial.set_data_bits(DataBits::Eight);
+                                                let _ =
+                                                    serial.set_stop_bits(mio_serial::StopBits::One);
+                                                let _ = serial.set_parity(mio_serial::Parity::None);
+                                                self.connection_state =
+                                                    super::ConnectionState::Connected;
+                                                self.curr_meter = "OWON XDM1041".to_owned();
+                                                self.spawn_serial_task();
+                                            }
+                                        }
+                                        Err(e) => {
+                                            self.connection_state =
+                                                super::ConnectionState::Disconnected;
+                                            self.connection_error =
+                                                Some(format!("Failed to connect: {}", e));
+                                        }
+                                    }
+                                }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                super::ConnectionType::VictorHid => {
+                                    if self.hid_device_path.is_empty() {
+                                        self.connection_state =
+                                            super::ConnectionState::Disconnected;
+                                        self.connection_error =
+                                            Some("No Victor HID device selected".to_owned());
+                                    } else {
+                                        self.connection_state = super::ConnectionState::Connected;
+                                        self.curr_meter = "Victor 86B/C/D".to_owned();
+                                        self.rangecmd = None;
+                                        self.spawn_hid_task();
+                                    }
+                                }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                super::ConnectionType::Victor86bcdSerial => {
+                                    match super::open_victor_8n1_serial(
+                                        &self.serial_port,
+                                        crate::victor_dm1107::VICTOR_86BCD_BAUD,
+                                    ) {
+                                        Ok(serial) => {
+                                            self.serial = Some(serial);
+                                            self.connection_state =
+                                                super::ConnectionState::Connected;
+                                            self.curr_meter = "Victor 86B/C/D (DM1107)".to_owned();
+                                            self.rangecmd = None;
+                                            self.spawn_victor_86bcd_serial_task();
+                                        }
+                                        Err(e) => {
+                                            self.connection_state =
+                                                super::ConnectionState::Disconnected;
+                                            self.connection_error =
+                                                Some(format!("Failed to connect: {}", e));
+                                        }
+                                    }
+                                }
+                                #[cfg(not(target_arch = "wasm32"))]
+                                super::ConnectionType::Victor86eSerial => {
+                                    match super::open_victor_7o1_serial(
+                                        &self.serial_port,
+                                        crate::victor_es519xx::VICTOR_86E_BAUD,
+                                    ) {
+                                        Ok(serial) => {
+                                            self.serial = Some(serial);
+                                            self.connection_state =
+                                                super::ConnectionState::Connected;
+                                            self.curr_meter = "Victor 86E".to_owned();
+                                            self.rangecmd = None;
+                                            self.spawn_victor_86e_serial_task();
+                                        }
+                                        Err(e) => {
+                                            self.connection_state =
+                                                super::ConnectionState::Disconnected;
+                                            self.connection_error =
+                                                Some(format!("Failed to connect: {}", e));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    super::ConnectionState::Connecting => {
+                        ui.label("Connecting...");
+                    }
+                    super::ConnectionState::Connected => {
+                        if ui.button("Disconnect").clicked() {
+                            self.disconnect();
+                        }
+                    }
+                }
+
+                if !compact {
+                    // Recording button
+                    if ui.button("Start Recording").clicked() {
+                        self.recording_open = true;
+                    }
+                    self.show_record_macro_button(ui);
+                }
+            });
+
+            ui.horizontal(|ui| {
+                let device = self.device.lock().unwrap();
+                match self.connection_state {
+                    super::ConnectionState::Disconnected => {
+                        if let Some(ref error) = self.connection_error {
+                            ui.label(egui::RichText::new(error).color(egui::Color32::RED));
+                        } else {
+                            ui.label("Not connected.");
+                        }
+                    }
+                    super::ConnectionState::Connecting => {
+                        ui.label("Attempting to connect...");
+                    }
+                    super::ConnectionState::Connected => {
+                        if !device.is_empty() {
+                            ui.label("Connected to: ");
+                            ui.label(&*device);
+                        } else {
+                            ui.label("Connected, awaiting device ID...");
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.show_profile_notice(ui);
+            });
+        });
+    }
+
     /// Called by the framework to save state before shutdown.
     pub fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.job_ui.recorder.close();
@@ -673,6 +1075,21 @@ impl super::MyApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_agent(ui.ctx());
 
+        // Dibary layout (everything except a power supply).
+        if !self.scpi_is_psu {
+            self.dib_push_trace(current_time);
+            if connect_now {
+                self.dib.conn_pop = true;
+            }
+            self.show_dibary(ui, &mut connect_now);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.show_profile_save_as(ui.ctx());
+                self.show_profile_manage(ui.ctx());
+            }
+            return;
+        }
+
         egui::Panel::top("top_panel").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Menu", |ui| {
@@ -728,255 +1145,7 @@ impl super::MyApp {
                 ui.heading("RustyMeter");
             }
 
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        self.show_profile_combo(ui);
-                        ui.separator();
-                        ui.label("Connection:");
-                        egui::ComboBox::from_id_salt("connection_type")
-                            .selected_text(match self.connection_type {
-                                super::ConnectionType::ScpiSerial => "SCPI Serial (OWON)",
-                                super::ConnectionType::VictorHid => "Victor USB HID (86B/C/D)",
-                                super::ConnectionType::Victor86bcdSerial => {
-                                    "Victor Serial (86B/C/D)"
-                                }
-                                super::ConnectionType::Victor86eSerial => "Victor Serial (86E)",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.connection_type,
-                                    super::ConnectionType::ScpiSerial,
-                                    "SCPI Serial (OWON)",
-                                );
-                                ui.selectable_value(
-                                    &mut self.connection_type,
-                                    super::ConnectionType::VictorHid,
-                                    "Victor USB HID (86B/C/D)",
-                                );
-                                ui.selectable_value(
-                                    &mut self.connection_type,
-                                    super::ConnectionType::Victor86bcdSerial,
-                                    "Victor Serial (86B/C/D)",
-                                );
-                                ui.selectable_value(
-                                    &mut self.connection_type,
-                                    super::ConnectionType::Victor86eSerial,
-                                    "Victor Serial (86E)",
-                                );
-                            });
-                    }
-
-                    match self.connection_type {
-                        #[cfg(target_arch = "wasm32")]
-                        super::ConnectionType::ScpiSerial => {
-                            ui.label("Serial port:");
-                            ui.add(
-                                DropDownBox::from_iter(
-                                    &self.portlist,
-                                    "portlistbox",
-                                    &mut self.serial_port,
-                                    |ui, text| ui.selectable_label(false, text),
-                                )
-                                .desired_width(150.0)
-                                .select_on_focus(true)
-                                .filter_by_input(false),
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        super::ConnectionType::ScpiSerial
-                        | super::ConnectionType::Victor86bcdSerial
-                        | super::ConnectionType::Victor86eSerial => {
-                            ui.label("Serial port:");
-                            ui.add(
-                                DropDownBox::from_iter(
-                                    &self.portlist,
-                                    "portlistbox",
-                                    &mut self.serial_port,
-                                    |ui, text| ui.selectable_label(false, text),
-                                )
-                                .desired_width(150.0)
-                                .select_on_focus(true)
-                                .filter_by_input(false),
-                            );
-                        }
-                        #[cfg(not(target_arch = "wasm32"))]
-                        super::ConnectionType::VictorHid => {
-                            ui.label("HID device:");
-                            let mut selected_idx = self
-                                .hid_devicelist
-                                .iter()
-                                .position(|(path, _)| path == &self.hid_device_path)
-                                .unwrap_or(0);
-                            egui::ComboBox::from_id_salt("hid_devicelist")
-                                .selected_text(
-                                    self.hid_devicelist
-                                        .get(selected_idx)
-                                        .map(|(_, l)| l.as_str())
-                                        .unwrap_or("No Victor device found"),
-                                )
-                                .show_ui(ui, |ui| {
-                                    for (idx, (path, label)) in
-                                        self.hid_devicelist.iter().enumerate()
-                                    {
-                                        if ui
-                                            .selectable_value(&mut selected_idx, idx, label)
-                                            .clicked()
-                                        {
-                                            self.hid_device_path = path.clone();
-                                        }
-                                    }
-                                });
-                            if let Some((path, _)) = self.hid_devicelist.get(selected_idx) {
-                                self.hid_device_path = path.clone();
-                            }
-                            if ui.button("Refresh").clicked() {
-                                self.refresh_hid_devices();
-                            }
-                        }
-                    }
-
-                    match self.connection_state {
-                        super::ConnectionState::Disconnected => {
-                            if ui.button("Connect").clicked() || connect_now {
-                                connect_now = false;
-                                self.connection_state = super::ConnectionState::Connecting;
-                                self.connection_error = None;
-
-                                match self.connection_type {
-                                    super::ConnectionType::ScpiSerial => {
-                                        match mio_serial::new(&self.serial_port, self.baud_rate)
-                                            .open_native_async()
-                                        {
-                                            Ok(serial) => {
-                                                self.serial = Some(serial);
-                                                if let Some(ref mut serial) = self.serial {
-                                                    let _ = serial.set_data_bits(DataBits::Eight);
-                                                    let _ = serial
-                                                        .set_stop_bits(mio_serial::StopBits::One);
-                                                    let _ =
-                                                        serial.set_parity(mio_serial::Parity::None);
-                                                    self.connection_state =
-                                                        super::ConnectionState::Connected;
-                                                    self.curr_meter = "OWON XDM1041".to_owned();
-                                                    self.spawn_serial_task();
-                                                }
-                                            }
-                                            Err(e) => {
-                                                self.connection_state =
-                                                    super::ConnectionState::Disconnected;
-                                                self.connection_error =
-                                                    Some(format!("Failed to connect: {}", e));
-                                            }
-                                        }
-                                    }
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    super::ConnectionType::VictorHid => {
-                                        if self.hid_device_path.is_empty() {
-                                            self.connection_state =
-                                                super::ConnectionState::Disconnected;
-                                            self.connection_error =
-                                                Some("No Victor HID device selected".to_owned());
-                                        } else {
-                                            self.connection_state =
-                                                super::ConnectionState::Connected;
-                                            self.curr_meter = "Victor 86B/C/D".to_owned();
-                                            self.rangecmd = None;
-                                            self.spawn_hid_task();
-                                        }
-                                    }
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    super::ConnectionType::Victor86bcdSerial => {
-                                        match super::open_victor_8n1_serial(
-                                            &self.serial_port,
-                                            crate::victor_dm1107::VICTOR_86BCD_BAUD,
-                                        ) {
-                                            Ok(serial) => {
-                                                self.serial = Some(serial);
-                                                self.connection_state =
-                                                    super::ConnectionState::Connected;
-                                                self.curr_meter =
-                                                    "Victor 86B/C/D (DM1107)".to_owned();
-                                                self.rangecmd = None;
-                                                self.spawn_victor_86bcd_serial_task();
-                                            }
-                                            Err(e) => {
-                                                self.connection_state =
-                                                    super::ConnectionState::Disconnected;
-                                                self.connection_error =
-                                                    Some(format!("Failed to connect: {}", e));
-                                            }
-                                        }
-                                    }
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    super::ConnectionType::Victor86eSerial => {
-                                        match super::open_victor_7o1_serial(
-                                            &self.serial_port,
-                                            crate::victor_es519xx::VICTOR_86E_BAUD,
-                                        ) {
-                                            Ok(serial) => {
-                                                self.serial = Some(serial);
-                                                self.connection_state =
-                                                    super::ConnectionState::Connected;
-                                                self.curr_meter = "Victor 86E".to_owned();
-                                                self.rangecmd = None;
-                                                self.spawn_victor_86e_serial_task();
-                                            }
-                                            Err(e) => {
-                                                self.connection_state =
-                                                    super::ConnectionState::Disconnected;
-                                                self.connection_error =
-                                                    Some(format!("Failed to connect: {}", e));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        super::ConnectionState::Connecting => {
-                            ui.label("Connecting...");
-                        }
-                        super::ConnectionState::Connected => {
-                            if ui.button("Disconnect").clicked() {
-                                self.disconnect();
-                            }
-                        }
-                    }
-
-                    // Recording button
-                    if ui.button("Start Recording").clicked() {
-                        self.recording_open = true;
-                    }
-                    self.show_record_macro_button(ui);
-                });
-
-                ui.horizontal(|ui| {
-                    let device = self.device.lock().unwrap();
-                    match self.connection_state {
-                        super::ConnectionState::Disconnected => {
-                            if let Some(ref error) = self.connection_error {
-                                ui.label(egui::RichText::new(error).color(egui::Color32::RED));
-                            } else {
-                                ui.label("Not connected.");
-                            }
-                        }
-                        super::ConnectionState::Connecting => {
-                            ui.label("Attempting to connect...");
-                        }
-                        super::ConnectionState::Connected => {
-                            if !device.is_empty() {
-                                ui.label("Connected to: ");
-                                ui.label(&*device);
-                            } else {
-                                ui.label("Connected, awaiting device ID...");
-                            }
-                        }
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.show_profile_notice(ui);
-                });
-            });
+            self.show_connection_block(ui, &mut connect_now, false);
 
             ui.separator();
 
@@ -1045,89 +1214,7 @@ impl super::MyApp {
                             Vec2 { x: 400.0, y: 300.0 },
                             egui::Layout::top_down(egui::Align::RIGHT).with_cross_justify(false),
                             |ui| {
-                                #[cfg(not(target_arch = "wasm32"))]
-                                let (formatted_value, display_unit) = {
-                                    // 86B/C/D only: glass text from segment decode.
-                                    let lcd_override = if self.connection_type
-                                        == super::ConnectionType::Victor86bcdSerial
-                                        && !crate::helpers::is_meter_overload(
-                                            self.curr_meas,
-                                            self.metermode,
-                                        )
-                                        && !self.victor_lcd_display.is_empty()
-                                    {
-                                        Some((
-                                            self.victor_lcd_display.as_str(),
-                                            self.curr_unit.as_str(),
-                                        ))
-                                    } else {
-                                        None
-                                    };
-                                    // 86B/C/D: lcd_override. HID: no auto-scale.
-                                    // SCPI: format_measurement(auto_scale).
-                                    // 86E: ON → SI + magnitude auto; OFF → decoder unit (meter range).
-                                    let auto_scale = match self.connection_type {
-                                        super::ConnectionType::Victor86bcdSerial
-                                        | super::ConnectionType::VictorHid => false,
-                                        _ => self.auto_scale_units(&self.metermode),
-                                    };
-                                    let (formatted_value, mut display_unit) = {
-                                        let use_meter_unit = self.connection_type
-                                            == super::ConnectionType::Victor86eSerial
-                                            && !auto_scale
-                                            && !self.curr_unit.is_empty()
-                                            && self.curr_meas.is_finite()
-                                            && !crate::helpers::is_meter_overload(
-                                                self.curr_meas,
-                                                self.metermode,
-                                            );
-
-                                        if use_meter_unit {
-                                            // What the meter “sends” as unit for this range.
-                                            let scaled = crate::victor_es519xx::si_to_meter_unit(
-                                                self.curr_meas,
-                                                &self.curr_unit,
-                                            );
-                                            let (num, _) = format_measurement(
-                                                scaled,
-                                                10,
-                                                1_000_000.0,
-                                                0.000001,
-                                                &self.metermode,
-                                                false,
-                                                None,
-                                            );
-                                            (num, self.curr_unit.clone())
-                                        } else {
-                                            format_measurement(
-                                                self.curr_meas,
-                                                10,
-                                                1_000_000.0,
-                                                0.000001,
-                                                &self.metermode,
-                                                auto_scale,
-                                                lcd_override,
-                                            )
-                                        }
-                                    };
-                                    // Temp unit from decoder (°C / °F); formatter defaults to °C.
-                                    if self.metermode == MeterMode::Temp
-                                        && !self.curr_unit.is_empty()
-                                    {
-                                        display_unit = self.curr_unit.clone();
-                                    }
-                                    (formatted_value, display_unit)
-                                };
-                                #[cfg(target_arch = "wasm32")]
-                                let (formatted_value, display_unit) = format_measurement(
-                                    self.curr_meas,
-                                    10,
-                                    1_000_000.0,
-                                    0.000001,
-                                    &self.metermode,
-                                    self.auto_scale_units(&self.metermode),
-                                    None,
-                                );
+                                let (formatted_value, display_unit) = self.lcd_text();
                                 ui.label(
                                     egui::RichText::new(formatted_value)
                                         .color(self.measurement_font_color)
@@ -1229,82 +1316,7 @@ impl super::MyApp {
                     };
                     options_frame.show(ui, |ui| {
                         ui.vertical(|ui| {
-                            if self.is_read_only() {
-                                ui.label(
-                                    egui::RichText::new("Range controlled on device").italics(),
-                                );
-                                self.show_cont_diod_threshold_sliders(ui, false);
-                            } else {
-                                let ratebox = egui::ComboBox::from_label("Sampling Rate")
-                                    .show_index(ui, &mut self.curr_rate, self.ratecmd.len(), |i| {
-                                        self.ratecmd.get_opt(i).0
-                                    });
-                                if ratebox.changed() {
-                                    self.confstring = self
-                                        .ratecmd
-                                        .gen_scpi(self.ratecmd.get_opt(self.curr_rate).0);
-                                    self.queue_scpi(self.confstring.clone(), true);
-                                    if self.value_debug {
-                                        println!("Selected Rate changed: {}", self.confstring);
-                                    }
-                                }
-                                if let Some(rangecmd) = &self.rangecmd {
-                                    let rangebox = egui::ComboBox::from_label("Range").show_index(
-                                        ui,
-                                        &mut self.curr_range,
-                                        rangecmd.len(),
-                                        |i| rangecmd.get_opt(i).0,
-                                    );
-                                    if rangebox.changed() {
-                                        self.meter_auto_range = self.curr_range == 0;
-                                        self.confstring =
-                                            rangecmd.gen_scpi(rangecmd.get_opt(self.curr_range).0);
-                                        self.queue_scpi(self.confstring.clone(), true);
-                                        if self.value_debug {
-                                            println!("Selected Range changed: {}", self.confstring);
-                                        }
-                                    }
-                                }
-                                // Beeper + thresholds for SCPI CONT/DIOD
-                                if self.metermode == MeterMode::Cont
-                                    || self.metermode == MeterMode::Diod
-                                {
-                                    let mut beeper = self.beeper_enabled;
-                                    if ui.checkbox(&mut beeper, "Beeper").changed() {
-                                        self.beeper_enabled = beeper;
-                                        self.queue_scpi(
-                                            if beeper {
-                                                "SYST:BEEP:STATe ON\n"
-                                            } else {
-                                                "SYST:BEEP:STATe OFF\n"
-                                            },
-                                            true,
-                                        );
-                                    }
-                                    self.show_cont_diod_threshold_sliders(ui, true);
-                                }
-                            }
-
-                            // SI-based meters (SCPI, 86E): same auto-scale control.
-                            // LCD/HID Victors use fixed glass text / no magnitude auto-scale.
-                            let show_auto_scale = match self.connection_type {
-                                #[cfg(not(target_arch = "wasm32"))]
-                                super::ConnectionType::Victor86bcdSerial
-                                | super::ConnectionType::VictorHid => false,
-                                _ => true,
-                            };
-                            if show_auto_scale {
-                                let mut auto_scale = self.auto_scale_units(&self.metermode);
-                                if ui
-                                    .checkbox(&mut auto_scale, "Auto-scale units")
-                                    .on_hover_text(
-                                        "Auto scale values and show prefixed units like mV/mΩ/kΩ",
-                                    )
-                                    .changed()
-                                {
-                                    self.set_auto_scale_units(self.metermode, auto_scale);
-                                }
-                            }
+                            self.show_meter_options(ui);
                         });
                     });
                 });

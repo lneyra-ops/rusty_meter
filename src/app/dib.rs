@@ -1,0 +1,2483 @@
+//! Dibary layout: full window (3 columns) and mini window, Mark + History,
+//! Open history window, Settings panel, recent jobs and the crash prompt.
+
+use std::collections::VecDeque;
+
+use egui::{
+    Align, Color32, CornerRadius, FontFamily, FontId, Key, Layout, RichText, Sense, Stroke, Vec2,
+};
+
+use super::dib_graph::GraphState;
+use super::history::{self, Mark, Pair};
+use super::job::{self, JobInfo};
+use crate::multimeter::{GenScpi, MeterMode};
+
+pub const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
+pub const BLUE_BTN: Color32 = Color32::from_rgb(0x0b, 0x5d, 0x8a);
+pub const DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
+pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
+pub const GREEN: Color32 = Color32::from_rgb(0x7e, 0xe2, 0xa8);
+pub const CYAN: Color32 = Color32::from_rgb(0x2e, 0xe6, 0xf0);
+
+/// The modes on the buttons. Temp only in the full window.
+pub const MODES: [MeterMode; 5] = [
+    MeterMode::Vdc,
+    MeterMode::Res,
+    MeterMode::Cont,
+    MeterMode::Diod,
+    MeterMode::Temp,
+];
+
+pub fn mode_colors(label: &str) -> (Color32, Color32) {
+    match label {
+        "VDC" => (
+            Color32::from_rgb(0xff, 0xd1, 0x66),
+            Color32::from_rgb(0x3a, 0x30, 0x12),
+        ),
+        "Ohm" => (
+            Color32::from_rgb(0x7e, 0xe2, 0xa8),
+            Color32::from_rgb(0x17, 0x33, 0x26),
+        ),
+        "Cont" => (
+            Color32::from_rgb(0xc9, 0xa7, 0xff),
+            Color32::from_rgb(0x2a, 0x21, 0x40),
+        ),
+        "Diode" => (
+            Color32::from_rgb(0x00, 0xe5, 0xff),
+            Color32::from_rgb(0x0b, 0x34, 0x40),
+        ),
+        "Temp" => (
+            Color32::from_rgb(0xff, 0xcf, 0x9a),
+            Color32::from_rgb(0x3a, 0x2a, 0x16),
+        ),
+        _ => (Color32::from_gray(170), Color32::from_gray(50)),
+    }
+}
+
+fn pill(ui: &mut egui::Ui, label: &str) {
+    let (fg, bg) = mode_colors(label);
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(label.to_uppercase())
+                        .size(10.0)
+                        .strong()
+                        .color(fg),
+                )
+                .selectable(false),
+            );
+        });
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum HwDate {
+    Today,
+    Week,
+    Month,
+    #[default]
+    All,
+}
+
+/// History window filters.
+#[derive(Default)]
+pub struct HistWin {
+    pub open: bool,
+    pub mode: String,
+    pub date: HwDate,
+    pub job: String,
+    pub job_query: String,
+    pub job_list_open: bool,
+    pub search: String,
+    pub oldest_first: bool,
+    pub page: usize,
+}
+
+/// Screen state for the Dibary layout (not saved).
+pub struct DibUi {
+    pub graph: GraphState,
+    pub trace: VecDeque<(f64, f64)>,
+    pub trace_mode: String,
+    pub last_trace: f64,
+    pub tab_hist: bool,
+    pub probe_line: String,
+    pub note: String,
+    pub marks: Vec<Mark>,
+    pub marks_loaded: bool,
+    pub hist_all: bool,
+    pub hist_search: String,
+    pub hist_page: usize,
+    /// (mark indexes, text) while renaming a line.
+    pub rename: Option<(Vec<usize>, String, bool)>,
+    pub conn_pop: bool,
+    pub settings_open: bool,
+    pub hw: HistWin,
+    pub recent: Vec<JobInfo>,
+    pub recent_at: f64,
+    pub init_done: bool,
+    pub resume_prompt: bool,
+    pub applied_view: Option<(bool, bool, bool)>,
+    pub png_rect: Option<egui::Rect>,
+    pub toast: Option<(String, f64)>,
+}
+
+impl Default for DibUi {
+    fn default() -> Self {
+        Self {
+            graph: GraphState::default(),
+            trace: VecDeque::new(),
+            trace_mode: String::new(),
+            last_trace: 0.0,
+            tab_hist: false,
+            probe_line: String::new(),
+            note: String::new(),
+            marks: Vec::new(),
+            marks_loaded: false,
+            hist_all: false,
+            hist_search: String::new(),
+            hist_page: 0,
+            rename: None,
+            conn_pop: false,
+            settings_open: false,
+            hw: HistWin {
+                mode: String::new(),
+                ..Default::default()
+            },
+            recent: Vec::new(),
+            recent_at: -100.0,
+            init_done: false,
+            resume_prompt: false,
+            applied_view: None,
+            png_rect: None,
+            toast: None,
+        }
+    }
+}
+
+impl super::MyApp {
+    pub(super) fn dib_mode_label(&self) -> String {
+        self.metermode.button_label().to_owned()
+    }
+
+    pub(super) fn dib_toast(&mut self, msg: impl Into<String>, now: f64) {
+        self.dib.toast = Some((msg.into(), now + 3.0));
+    }
+
+    /// Once per start: dark theme, crash prompt, CSV clean-up, window view.
+    pub(super) fn dib_init(&mut self, ctx: &egui::Context) {
+        if self.dib.init_done {
+            return;
+        }
+        self.dib.init_done = true;
+        ctx.set_theme(egui::Theme::Dark);
+        ctx.style_mut_of(egui::Theme::Dark, |st| {
+            use egui::TextStyle::*;
+            for (ts, size) in [
+                (Body, 14.0),
+                (Button, 14.0),
+                (Small, 11.5),
+                (Monospace, 13.0),
+                (Heading, 19.0),
+            ] {
+                if let Some(f) = st.text_styles.get_mut(&ts) {
+                    f.size = size;
+                }
+            }
+            st.spacing.button_padding = Vec2::new(10.0, 5.0);
+            st.spacing.interact_size.y = 26.0;
+        });
+        self.dib.resume_prompt =
+            !self.job.clean_exit && self.job.crash_prompt && !self.job.wo.is_empty();
+        self.job.clean_exit = false;
+        if self.job.start_pinned {
+            self.job.pinned = true;
+        }
+        self.dib_cleanup_old_csv();
+        self.dib_reload_marks();
+    }
+
+    fn dib_cleanup_old_csv(&self) {
+        let days = self.job.keep_csv_days;
+        if days == 0 {
+            return;
+        }
+        let limit =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(days as u64 * 86_400);
+        let Ok(dir) = std::fs::read_dir(self.job.folder_path()) else {
+            return;
+        };
+        for e in dir.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".csv") || job::wo_from_name(&name).is_none() {
+                continue;
+            }
+            if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
+                if m < limit {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+
+    pub(super) fn dib_reload_marks(&mut self) {
+        self.dib.marks = history::load_marks(&self.job.folder_path());
+        self.dib.marks_loaded = true;
+    }
+
+    /// Window size / always-on-top for full vs mini.
+    pub(super) fn dib_apply_view(&mut self, ctx: &egui::Context) {
+        let want = (self.job.mini, self.job.pinned, self.job.compact);
+        if self.dib.applied_view == Some(want) {
+            return;
+        }
+        let first = self.dib.applied_view.is_none();
+        self.dib.applied_view = Some(want);
+        let (mini, pinned, compact) = want;
+        let level = if mini && pinned {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+        if first && !mini {
+            return; // keep the size Windows remembered
+        }
+        let size = if mini {
+            if compact {
+                Vec2::new(480.0, 260.0)
+            } else {
+                Vec2::new(480.0, 1000.0)
+            }
+        } else {
+            Vec2::new(1440.0, 940.0)
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+
+    /// Called once per graph tick from update: time-stamped trace for the graph.
+    pub(super) fn dib_push_trace(&mut self, now: f64) {
+        let label = self.dib_mode_label();
+        if label != self.dib.trace_mode {
+            self.dib.trace.clear();
+            self.dib.trace_mode = label;
+            self.dib.graph.reference = None;
+            self.dib.graph.measure = None;
+        }
+        if !self.curr_meas.is_finite() || self.connection_state != super::ConnectionState::Connected
+        {
+            return;
+        }
+        let every = (self.graph_update_interval_ms.max(20) as f64) / 1000.0;
+        if now - self.dib.last_trace < every * 0.95 {
+            return;
+        }
+        self.dib.last_trace = now;
+        self.dib.trace.push_back((now, self.curr_meas));
+        let keep = self.job.keep_secs.max(60) as f64;
+        while self.dib.trace.front().is_some_and(|p| p.0 < now - keep) {
+            self.dib.trace.pop_front();
+        }
+    }
+
+    fn dib_diode_type(&self) -> &'static str {
+        if self.job.diode_direct {
+            "Direct"
+        } else {
+            "Indirect"
+        }
+    }
+
+    /// Save the reading under the line being probed.
+    pub(super) fn dib_mark(&mut self, now: f64) {
+        if !self.curr_meas.is_finite() {
+            self.dib_toast("No reading to mark yet", now);
+            return;
+        }
+        let line = self.dib.probe_line.trim().to_owned();
+        let note = self.dib.note.trim().to_owned();
+        self.job_write("mark", &line, &note);
+        let row = self.job_row_pub("mark", &line, &note);
+        let ts = chrono::Local::now();
+        self.dib.marks.insert(
+            0,
+            Mark {
+                ts_raw: ts.format(history::TS_FMT).to_string(),
+                ts: Some(ts.naive_local()),
+                mode: row.mode,
+                value: row.value,
+                unit: row.unit,
+                shown: row.shown,
+                line: row.line,
+                note: row.note,
+                diode_type: row.diode_type,
+                wo: row.wo,
+                device: row.device,
+                file: self.job_csv_path(),
+            },
+        );
+        self.dib.note.clear();
+        self.dib.hist_page = 0;
+        let v = self.dib.marks[0].display();
+        self.dib_toast(
+            format!(
+                "Marked {v}{}",
+                if line.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {line}")
+                }
+            ),
+            now,
+        );
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    /// Header buttons on the right: New / Misc / Open / Save, connection chip, Mini.
+    pub(super) fn dib_header_right(&mut self, ui: &mut egui::Ui, now: f64) {
+        let mini = self.job.mini;
+        if ui
+            .button(if mini { "Full" } else { "Mini" })
+            .on_hover_text(if mini {
+                "Open the full window"
+            } else {
+                "Switch to the mini window"
+            })
+            .clicked()
+        {
+            self.job.mini = !mini;
+        }
+        if mini {
+            let pin = ui
+                .add(egui::Button::new("Pinned").selected(self.job.pinned))
+                .on_hover_text("Keep the mini window on top of other windows");
+            if pin.clicked() {
+                self.job.pinned = !self.job.pinned;
+            }
+            if ui
+                .button(if self.job.compact {
+                    "Expand"
+                } else {
+                    "Compact"
+                })
+                .clicked()
+            {
+                self.job.compact = !self.job.compact;
+            }
+            return;
+        }
+        // connection chip
+        let connected = self.connection_state == super::ConnectionState::Connected;
+        let dev = self.device.lock().unwrap().clone();
+        let model = dev
+            .split(',')
+            .nth(1)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Meter".to_owned());
+        let port = self
+            .serial_port
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        let (txt, fg, bg) = if connected {
+            (
+                format!("{model} · {port}  v"),
+                GREEN,
+                Color32::from_rgb(0x13, 0x26, 0x1a),
+            )
+        } else {
+            (
+                "Disconnected  v".to_owned(),
+                Color32::from_rgb(0xff, 0xb3, 0xb3),
+                Color32::from_rgb(0x2a, 0x12, 0x12),
+            )
+        };
+        let chip = ui.add(
+            egui::Button::new(RichText::new(format!("    {txt}")).color(fg))
+                .fill(bg)
+                .corner_radius(CornerRadius::same(12)),
+        );
+        ui.painter()
+            .circle_filled(chip.rect.left_center() + Vec2::new(12.0, 0.0), 4.0, fg);
+        if chip.clicked() {
+            self.dib.conn_pop = !self.dib.conn_pop;
+        }
+        ui.separator();
+        let _ = now;
+    }
+
+    /// Connection settings pop-over (from the chip).
+    pub(super) fn dib_connection_popup(&mut self, ctx: &egui::Context, connect_now: &mut bool) {
+        if !self.dib.conn_pop {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Meter connection")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, [-90.0, 60.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(420.0);
+                let mut cn = *connect_now;
+                ui.horizontal_wrapped(|ui| {
+                    self.show_connection_block(ui, &mut cn, true);
+                });
+                *connect_now = cn;
+            });
+        if !open {
+            self.dib.conn_pop = false;
+        }
+    }
+
+    /// The big reading display.
+    fn dib_lcd(&mut self, ui: &mut egui::Ui, height: f32) {
+        let (val, unit) = self.lcd_text();
+        let label = self.dib_mode_label();
+        let diode = label == "Diode";
+        let (val, unit) = if diode
+            && self.curr_meas.is_finite()
+            && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
+        {
+            (format!("{:.1}", self.curr_meas * 1000.0), "mV".to_owned())
+        } else if !self.curr_meas.is_finite() {
+            ("- - - -".to_owned(), String::new())
+        } else {
+            (val.replace(' ', ""), unit)
+        };
+        let badge = match label.as_str() {
+            "Cont" if self.curr_meas.is_finite() => {
+                if self.curr_meas <= self.cont_threshold as f64 {
+                    Some(("BEEP", GREEN, Color32::from_rgb(0x17, 0x5c, 0x32)))
+                } else {
+                    Some(("OPEN", DIM, Color32::from_gray(40)))
+                }
+            }
+            "Diode" if self.curr_meas.is_finite() => {
+                if crate::helpers::is_meter_overload(self.curr_meas, self.metermode) {
+                    Some(("OL", DIM, Color32::from_gray(40)))
+                } else if self.curr_meas < 0.05 {
+                    Some(("SHORT", Color32::WHITE, Color32::from_rgb(0x8b, 0, 0)))
+                } else {
+                    Some(("OK", GREEN, Color32::from_rgb(0x17, 0x5c, 0x32)))
+                }
+            }
+            _ => None,
+        };
+        egui::Frame::new()
+            .fill(Color32::BLACK)
+            .stroke(Stroke::new(1.0, Color32::from_gray(70)))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.set_min_height(height);
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if let Some((t, fg, bg)) = badge {
+                        egui::Frame::new()
+                            .fill(bg)
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(t).strong().size(12.0).color(fg));
+                            });
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        ui.vertical(|ui| {
+                            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                                ui.label(RichText::new(val).color(CYAN).font(FontId::new(
+                                    if height > 90.0 { 58.0 } else { 44.0 },
+                                    FontFamily::Name("B612Mono-Bold".into()),
+                                )));
+                                ui.label(RichText::new(unit).color(CYAN).font(FontId::new(
+                                    18.0,
+                                    FontFamily::Name("B612Mono-Bold".into()),
+                                )));
+                                if diode {
+                                    ui.label(
+                                        RichText::new(self.dib_diode_type().to_uppercase())
+                                            .size(11.0)
+                                            .strong()
+                                            .color(CYAN),
+                                    );
+                                }
+                            });
+                        });
+                    });
+                });
+            });
+    }
+
+    fn dib_mode_buttons(&mut self, ui: &mut egui::Ui, with_temp: bool) {
+        let modes: Vec<MeterMode> = MODES
+            .iter()
+            .copied()
+            .filter(|m| with_temp || *m != MeterMode::Temp)
+            .collect();
+        let n = modes.len() as f32;
+        let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).max(40.0);
+        let read_only = self.is_read_only();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for m in modes {
+                let sel = self.metermode == m;
+                let mut b = egui::Button::new(RichText::new(m.button_label()).size(15.0))
+                    .min_size(Vec2::new(w, 42.0))
+                    .selected(sel);
+                if sel {
+                    b = b.fill(BLUE_BTN);
+                }
+                if ui.add_enabled(!read_only, b).clicked() && !sel {
+                    self.set_mode(m);
+                }
+            }
+        });
+    }
+
+    fn dib_meter_section(&mut self, ui: &mut egui::Ui) {
+        if self.is_read_only() {
+            ui.label(
+                RichText::new("Read only — change the mode and range on the meter")
+                    .italics()
+                    .color(DIM),
+            );
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sampling rate").color(Color32::from_gray(200)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for i in (0..self.ratecmd.len()).rev() {
+                    let name = self.ratecmd.get_opt(i).0;
+                    let b = egui::Button::new(name).selected(self.curr_rate == i);
+                    let b = if self.curr_rate == i {
+                        b.fill(BLUE_BTN)
+                    } else {
+                        b
+                    };
+                    if ui.add(b).clicked() && self.curr_rate != i {
+                        self.curr_rate = i;
+                        self.confstring = self.ratecmd.gen_scpi(name);
+                        self.queue_scpi(self.confstring.clone(), true);
+                    }
+                }
+            });
+        });
+        let temp = self.metermode == MeterMode::Temp;
+        if let Some(rangecmd) = &self.rangecmd {
+            let mut idx = self.curr_range;
+            let n = rangecmd.len();
+            let names: Vec<&str> = (0..n).map(|i| rangecmd.get_opt(i).0).collect();
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if temp { "Sensor" } else { "Range" })
+                        .color(Color32::from_gray(200)),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("dib_range")
+                        .selected_text(names.get(idx).copied().unwrap_or("auto"))
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for (i, nm) in names.iter().enumerate() {
+                                if ui.selectable_value(&mut idx, i, *nm).clicked() {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+            });
+            if changed {
+                self.curr_range = idx;
+                self.meter_auto_range = idx == 0 && !temp;
+                let cmd = rangecmd.gen_scpi(rangecmd.get_opt(idx).0);
+                self.confstring = cmd.clone();
+                self.queue_scpi(cmd, true);
+            }
+        }
+        if matches!(self.metermode, MeterMode::Cont | MeterMode::Diod) {
+            let mut beeper = self.beeper_enabled;
+            if ui.checkbox(&mut beeper, "Beeper").changed() {
+                self.beeper_enabled = beeper;
+                self.queue_scpi(
+                    if beeper {
+                        "SYST:BEEP:STATe ON\n"
+                    } else {
+                        "SYST:BEEP:STATe OFF\n"
+                    },
+                    true,
+                );
+            }
+        }
+        let mut auto_scale = self.auto_scale_units(&self.metermode);
+        if ui
+            .checkbox(&mut auto_scale, "Auto-scale units")
+            .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+            .changed()
+        {
+            self.set_auto_scale_units(self.metermode, auto_scale);
+        }
+    }
+
+    fn dib_section(ui: &mut egui::Ui, title: &str) {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .size(10.5)
+                .color(Color32::from_gray(120)),
+        );
+        ui.add_space(2.0);
+    }
+
+    fn dib_refresh_recent(&mut self, now: f64) {
+        if now - self.dib.recent_at > 5.0 {
+            self.dib.recent = job::scan_jobs(&self.job.folder_path());
+            self.dib.recent_at = now;
+        }
+    }
+
+    fn dib_recent_jobs(&mut self, ui: &mut egui::Ui, now: f64) {
+        self.dib_refresh_recent(now);
+        let mut list: Vec<JobInfo> = self.dib.recent.iter().take(10).cloned().collect();
+        if !self.job.wo.is_empty() && !list.iter().any(|j| j.wo == self.job.wo) {
+            list.insert(
+                0,
+                JobInfo {
+                    wo: self.job.wo.clone(),
+                    device: self.job.device.clone(),
+                    last: chrono::Local::now(),
+                    readings: 0,
+                    marked: 0,
+                },
+            );
+            list.truncate(10);
+        }
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("RECENT JOBS")
+                    .size(10.5)
+                    .color(Color32::from_gray(120)),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("last {}", list.len()))
+                        .size(10.5)
+                        .color(Color32::from_gray(110)),
+                );
+            });
+        });
+        let mut pick = None;
+        egui::ScrollArea::vertical()
+            .id_salt("recent_jobs")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for j in &list {
+                    let cur = j.wo == self.job.wo;
+                    let fill = if cur {
+                        Color32::from_rgb(0x0f, 0x2a, 0x3a)
+                    } else {
+                        Color32::from_rgb(0x1a, 0x1a, 0x1a)
+                    };
+                    let stroke = if cur {
+                        Color32::from_rgb(0x0b, 0x6f, 0xa8)
+                    } else {
+                        Color32::from_gray(48)
+                    };
+                    let r = egui::Frame::new()
+                        .fill(fill)
+                        .stroke(Stroke::new(1.0, stroke))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let misc = job::is_misc_id(&j.wo);
+                                ui.add(
+                                    egui::Label::new(RichText::new(&j.wo).strong().color(
+                                        if misc {
+                                            super::job_ui::MISC_BLUE
+                                        } else {
+                                            YELLOW
+                                        },
+                                    ))
+                                    .selectable(false),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if cur {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("open now")
+                                                    .size(11.0)
+                                                    .color(Color32::from_rgb(0x7f, 0xc7, 0xff)),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    } else {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    j.last.format("%a, %b %-d").to_string(),
+                                                )
+                                                .size(11.0)
+                                                .color(DIM),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    }
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(if j.device.is_empty() {
+                                            "no device"
+                                        } else {
+                                            &j.device
+                                        })
+                                        .color(Color32::from_gray(225)),
+                                    )
+                                    .selectable(false)
+                                    .truncate(),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if j.readings > 0 {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("{} marked", j.marked))
+                                                    .size(10.5)
+                                                    .color(DIM),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    }
+                                });
+                            });
+                        });
+                    let resp = ui
+                        .interact(r.response.rect, ui.id().with(("rj", &j.wo)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() && !cur {
+                        pick = Some((j.wo.clone(), j.device.clone()));
+                    }
+                    ui.add_space(4.0);
+                }
+                if list.is_empty() {
+                    ui.label(RichText::new("No jobs yet").color(DIM));
+                }
+            });
+        if let Some((wo, dev)) = pick {
+            self.job_open(wo, dev, now);
+        }
+    }
+
+    fn dib_left(&mut self, ui: &mut egui::Ui, now: f64) {
+        ui.add_space(8.0);
+        self.dib_lcd(ui, 92.0);
+        Self::dib_section(ui, "Mode");
+        self.dib_mode_buttons(ui, true);
+        Self::dib_section(ui, "Meter");
+        self.dib_meter_section(ui);
+        ui.add_space(8.0);
+        ui.separator();
+        if self.metermode == MeterMode::Temp {
+            self.cal_tools_list(ui, now);
+        } else {
+            self.dib_recent_jobs(ui, now);
+        }
+    }
+
+    fn dib_mark_row(&mut self, ui: &mut egui::Ui, now: f64) {
+        let mut do_mark = false;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 70.0) / 2.0;
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Line you are probing").size(10.5).color(DIM));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.dib.probe_line)
+                        .hint_text("PP_VDD_MAIN")
+                        .desired_width(w),
+                );
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    do_mark = true;
+                }
+            });
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Note (optional)").size(10.5).color(DIM));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.dib.note)
+                        .hint_text("short found")
+                        .desired_width(w),
+                );
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    do_mark = true;
+                }
+            });
+            ui.vertical(|ui| {
+                ui.add_space(14.0);
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("Mark").strong())
+                            .fill(BLUE_BTN)
+                            .min_size(Vec2::new(56.0, 26.0)),
+                    )
+                    .on_hover_text(
+                        "Save this reading under the line (Enter in the boxes does the same)",
+                    )
+                    .clicked()
+                {
+                    do_mark = true;
+                }
+            });
+        });
+        if do_mark {
+            self.dib_mark(now);
+        }
+    }
+
+    /// Indexes of marks for the History list beside the graph.
+    fn dib_hist_rows(&self) -> Vec<usize> {
+        let label = self.dib_mode_label();
+        let q = self.dib.hist_search.trim().to_lowercase();
+        self.dib
+            .marks
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.wo == self.job.wo)
+            .filter(|(_, m)| self.dib.hist_all || m.mode == label)
+            .filter(|(_, m)| {
+                q.is_empty()
+                    || [
+                        &m.line,
+                        &m.note,
+                        &m.mode,
+                        &m.display(),
+                        &m.ts_raw,
+                        &m.diode_type,
+                    ]
+                    .iter()
+                    .any(|t| t.to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn dib_history_panel(&mut self, ui: &mut egui::Ui, now: f64, rows_per_page: usize) {
+        let label = self.dib_mode_label();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("History").strong().size(14.0));
+            let w = ui.available_width() - 118.0;
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.dib.hist_search)
+                    .hint_text("Search…")
+                    .desired_width(w),
+            );
+            if r.changed() {
+                self.dib.hist_page = 0;
+            }
+            // fixed [mode | All] switch
+            let (fg, bg) = mode_colors(&label);
+            let one = ui.add(
+                egui::Button::new(
+                    RichText::new(label.to_uppercase())
+                        .size(10.5)
+                        .strong()
+                        .color(if self.dib.hist_all {
+                            fg.gamma_multiply(0.5)
+                        } else {
+                            fg
+                        }),
+                )
+                .fill(if self.dib.hist_all {
+                    Color32::from_gray(30)
+                } else {
+                    bg
+                })
+                .min_size(Vec2::new(64.0, 24.0)),
+            );
+            if one.on_hover_text("Show only the mode you're on").clicked() {
+                self.dib.hist_all = false;
+                self.dib.hist_page = 0;
+            }
+            let all = ui.add(
+                egui::Button::new("All")
+                    .selected(self.dib.hist_all)
+                    .min_size(Vec2::new(40.0, 24.0)),
+            );
+            if all.on_hover_text("Show every mode").clicked() {
+                self.dib.hist_all = true;
+                self.dib.hist_page = 0;
+            }
+        });
+        ui.add_space(4.0);
+        let rows = self.dib_hist_rows();
+        let diode_table = label == "Diode" && !self.dib.hist_all;
+        let avail_h = (ui.available_height() - 40.0).max(200.0);
+        let header_h = 30.0;
+        let row_h = ((avail_h - header_h) / rows_per_page as f32).clamp(34.0, 64.0);
+
+        // build display rows
+        enum DRow {
+            One(usize),
+            Pair(Pair),
+        }
+        let drows: Vec<DRow> = if diode_table || self.dib.hist_all {
+            let mut out: Vec<DRow> = Vec::new();
+            if diode_table {
+                for p in history::pair_diode(&self.dib.marks, &rows) {
+                    out.push(DRow::Pair(p));
+                }
+            } else {
+                let dio: Vec<usize> = rows
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.dib.marks[i].is_diode())
+                    .collect();
+                let mut pairs = history::pair_diode(&self.dib.marks, &dio);
+                for &i in &rows {
+                    if self.dib.marks[i].is_diode() {
+                        if let Some(pos) = pairs
+                            .iter()
+                            .position(|p| p.ind == Some(i) || p.dir == Some(i))
+                        {
+                            let p = pairs.remove(pos);
+                            out.push(DRow::Pair(p));
+                        }
+                    } else {
+                        out.push(DRow::One(i));
+                    }
+                }
+            }
+            out
+        } else {
+            rows.iter().map(|&i| DRow::One(i)).collect()
+        };
+        let pages = drows.len().div_ceil(rows_per_page).max(1);
+        self.dib.hist_page = self.dib.hist_page.min(pages - 1);
+        let start = self.dib.hist_page * rows_per_page;
+        let page_rows: Vec<&DRow> = drows.iter().skip(start).take(rows_per_page).collect();
+
+        let mut rename_req: Option<(Vec<usize>, String)> = None;
+        let mut copy_req: Option<String> = None;
+        let mut set_dtype: Option<bool> = None;
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, Color32::from_gray(45)))
+            .corner_radius(CornerRadius::same(4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let w = ui.available_width();
+                // header
+                let (hr, _) = ui.allocate_exact_size(Vec2::new(w, header_h), Sense::hover());
+                ui.painter()
+                    .rect_filled(hr, 0.0, Color32::from_rgb(0x14, 0x14, 0x14));
+                let hfont = FontId::proportional(11.5);
+                if diode_table {
+                    let c1 = egui::Rect::from_min_max(
+                        egui::pos2(hr.right() - 220.0, hr.top()),
+                        egui::pos2(hr.right() - 110.0, hr.bottom()),
+                    );
+                    let c2 =
+                        egui::Rect::from_min_max(egui::pos2(hr.right() - 110.0, hr.top()), hr.max);
+                    ui.painter().text(
+                        egui::pos2(hr.left() + 12.0, hr.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Line",
+                        hfont.clone(),
+                        DIM,
+                    );
+                    for (rect, name, direct) in [(c1, "Indirect", false), (c2, "Direct", true)] {
+                        let on = self.job.diode_direct == direct;
+                        let resp = ui
+                            .interact(rect, ui.id().with(("dh", name)), Sense::click())
+                            .on_hover_text(if direct {
+                                "Measure direct: black probe on ground, red on the point"
+                            } else {
+                                "Measure indirect: red probe on ground, black on the point"
+                            });
+                        ui.painter().rect_filled(
+                            rect,
+                            0.0,
+                            if on {
+                                Color32::from_rgb(0x0b, 0x34, 0x48)
+                            } else {
+                                Color32::from_gray(27)
+                            },
+                        );
+                        if on {
+                            ui.painter().line_segment(
+                                [rect.left_bottom(), rect.right_bottom()],
+                                Stroke::new(2.0, CYAN),
+                            );
+                        }
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            name,
+                            FontId::proportional(12.5),
+                            if on { Color32::WHITE } else { DIM },
+                        );
+                        if resp.clicked() {
+                            set_dtype = Some(direct);
+                        }
+                    }
+                } else {
+                    let mut x = hr.left() + 12.0;
+                    if self.dib.hist_all {
+                        ui.painter().text(
+                            egui::pos2(x, hr.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Mode",
+                            hfont.clone(),
+                            DIM,
+                        );
+                        x += 64.0;
+                    }
+                    ui.painter().text(
+                        egui::pos2(x, hr.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Line",
+                        hfont.clone(),
+                        DIM,
+                    );
+                    ui.painter().text(
+                        egui::pos2(hr.right() - 12.0, hr.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "Value",
+                        hfont.clone(),
+                        DIM,
+                    );
+                }
+                // rows
+                for k in 0..rows_per_page {
+                    let (rr, rresp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+                    ui.painter().line_segment(
+                        [rr.left_top(), rr.right_top()],
+                        Stroke::new(1.0, Color32::from_gray(36)),
+                    );
+                    let Some(dr) = page_rows.get(k) else {
+                        if k == 0 && page_rows.is_empty() {
+                            let msg = if self.dib.hist_search.trim().is_empty() {
+                                "No readings yet · press Mark to save one".to_owned()
+                            } else {
+                                format!("No readings match “{}”", self.dib.hist_search.trim())
+                            };
+                            ui.painter().text(
+                                rr.center(),
+                                egui::Align2::CENTER_CENTER,
+                                msg,
+                                FontId::monospace(12.0),
+                                Color32::from_gray(90),
+                            );
+                        }
+                        continue;
+                    };
+                    let (first, idxs, label_m): (usize, Vec<usize>, String) = match dr {
+                        DRow::One(i) => (*i, vec![*i], self.dib.marks[*i].mode.clone()),
+                        DRow::Pair(p) => {
+                            let ids: Vec<usize> =
+                                [p.ind, p.dir].iter().flatten().copied().collect();
+                            (ids[0], ids, "Diode".to_owned())
+                        }
+                    };
+                    let m = self.dib.marks[first].clone();
+                    let (fg, _) = mode_colors(&label_m);
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(rr.min, Vec2::new(3.0, rr.height())),
+                        0.0,
+                        fg,
+                    );
+                    let mut x = rr.left() + 12.0;
+                    if self.dib.hist_all {
+                        let pr = egui::Rect::from_min_size(
+                            egui::pos2(x, rr.center().y - 8.0),
+                            Vec2::new(52.0, 16.0),
+                        );
+                        let (pfg, pbg) = mode_colors(&label_m);
+                        ui.painter().rect_filled(pr, 3.0, pbg);
+                        let tag = match dr {
+                            DRow::Pair(p) if p.ind.is_some() && p.dir.is_some() => {
+                                "DIODE".to_owned()
+                            }
+                            DRow::Pair(p) if p.dir.is_some() => "D·DIR".to_owned(),
+                            DRow::Pair(_) => "D·IND".to_owned(),
+                            _ => label_m.to_uppercase(),
+                        };
+                        ui.painter().text(
+                            pr.center(),
+                            egui::Align2::CENTER_CENTER,
+                            tag,
+                            FontId::proportional(9.5),
+                            pfg,
+                        );
+                        x += 64.0;
+                    }
+                    // line name + time
+                    let name_rect = egui::Rect::from_min_max(
+                        egui::pos2(x, rr.top()),
+                        egui::pos2(
+                            rr.right() - if diode_table { 226.0 } else { 150.0 },
+                            rr.bottom(),
+                        ),
+                    );
+                    let renaming = self.dib.rename.as_ref().is_some_and(|r| r.0 == idxs);
+                    if renaming {
+                        let mut child = ui.new_child(
+                            egui::UiBuilder::new().max_rect(name_rect.shrink2(Vec2::new(0.0, 4.0))),
+                        );
+                        let (_, text, first_frame) = self.dib.rename.as_mut().unwrap();
+                        let r = child.add(
+                            egui::TextEdit::singleline(text)
+                                .hint_text("line name…")
+                                .desired_width(name_rect.width() - 8.0),
+                        );
+                        if *first_frame {
+                            r.request_focus();
+                            *first_frame = false;
+                        }
+                        let (enter, esc) = child
+                            .input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+                        if esc {
+                            self.dib.rename = None;
+                        } else if r.lost_focus() || enter {
+                            let t = self.dib.rename.take().map(|r| r.1).unwrap_or_default();
+                            rename_req = Some((idxs.clone(), t));
+                        }
+                    } else {
+                        let line_txt = if m.line.is_empty() {
+                            "+ add line".to_owned()
+                        } else {
+                            m.line.replace('\n', " · ")
+                        };
+                        let col = if m.line.is_empty() {
+                            Color32::from_gray(100)
+                        } else {
+                            Color32::from_gray(235)
+                        };
+                        let size_name = (row_h * 0.30).clamp(12.0, 15.0);
+                        let g = ui.painter().layout(
+                            line_txt,
+                            FontId::proportional(size_name),
+                            col,
+                            name_rect.width(),
+                        );
+                        let ty = rr.center().y - (g.size().y + 12.0) / 2.0;
+                        ui.painter().galley(egui::pos2(x, ty), g.clone(), col);
+                        let when =
+                            m.ts.map(|t| {
+                                if self.dib.hist_all {
+                                    t.format("%a, %b %-d · %-I:%M %p").to_string()
+                                } else {
+                                    t.format("%-I:%M %p").to_string()
+                                }
+                            })
+                            .unwrap_or_default();
+                        ui.painter().text(
+                            egui::pos2(x, ty + g.size().y + 1.0),
+                            egui::Align2::LEFT_TOP,
+                            when,
+                            FontId::monospace(10.5),
+                            Color32::from_gray(110),
+                        );
+                        let hit =
+                            egui::Rect::from_min_size(egui::pos2(x, ty), g.size()).expand(3.0);
+                        let on_name = rresp.hover_pos().is_some_and(|p| hit.contains(p));
+                        if on_name {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            ui.painter().line_segment(
+                                [
+                                    hit.left_bottom() - Vec2::new(-3.0, 3.0),
+                                    egui::pos2(hit.right() - 3.0, hit.bottom() - 3.0),
+                                ],
+                                Stroke::new(1.0, Color32::from_gray(120)),
+                            );
+                        }
+                        if on_name
+                            && (rresp.double_clicked()
+                                || (rresp.clicked()
+                                    && (m.line.is_empty() || ui.input(|i| i.modifiers.shift))))
+                        {
+                            self.dib.rename = Some((idxs.clone(), m.line.clone(), true));
+                            copy_req = None;
+                        } else if on_name && rresp.clicked() && !m.line.is_empty() {
+                            copy_req = Some(m.line.clone());
+                        }
+                    }
+                    // values
+                    let vfont = FontId::monospace((row_h * 0.36).clamp(13.0, 17.0));
+                    match dr {
+                        DRow::Pair(p) => {
+                            let cell =
+                                |ui: &mut egui::Ui, i: Option<usize>, right: f32, active: bool| {
+                                    let r = egui::Rect::from_min_max(
+                                        egui::pos2(right - 110.0, rr.top() + 1.0),
+                                        egui::pos2(right, rr.bottom()),
+                                    );
+                                    if active && diode_table {
+                                        ui.painter().rect_filled(
+                                            r,
+                                            0.0,
+                                            Color32::from_rgba_unmultiplied(11, 52, 72, 90),
+                                        );
+                                    }
+                                    let (t, c) = match i {
+                                        Some(i) => {
+                                            let mk = &self.dib.marks[i];
+                                            let c = if mk.is_short() {
+                                                RED
+                                            } else if mk.is_ol() {
+                                                DIM
+                                            } else {
+                                                Color32::WHITE
+                                            };
+                                            (
+                                                format!(
+                                                    "{}{}",
+                                                    mk.display(),
+                                                    if mk.is_short() { " ⚠" } else { "" }
+                                                ),
+                                                c,
+                                            )
+                                        }
+                                        None => ("—".to_owned(), Color32::from_gray(80)),
+                                    };
+                                    ui.painter().text(
+                                        egui::pos2(right - 10.0, rr.center().y),
+                                        egui::Align2::RIGHT_CENTER,
+                                        t,
+                                        vfont.clone(),
+                                        c,
+                                    );
+                                };
+                            if diode_table {
+                                cell(ui, p.ind, rr.right() - 110.0, !self.job.diode_direct);
+                                cell(ui, p.dir, rr.right(), self.job.diode_direct);
+                            } else {
+                                let f = |i: Option<usize>| {
+                                    i.map(|i| format!("{:.0}", self.dib.marks[i].value * 1000.0))
+                                        .unwrap_or("—".into())
+                                };
+                                let t = format!("IND {} | DIR {} mV", f(p.ind), f(p.dir));
+                                ui.painter().text(
+                                    egui::pos2(rr.right() - 10.0, rr.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    t,
+                                    FontId::monospace(13.0),
+                                    Color32::WHITE,
+                                );
+                            }
+                        }
+                        DRow::One(i) => {
+                            let mk = &self.dib.marks[*i];
+                            let c = if mk.is_short() {
+                                RED
+                            } else if mk.is_ol() || mk.display() == "OPEN" {
+                                DIM
+                            } else {
+                                Color32::WHITE
+                            };
+                            ui.painter().text(
+                                egui::pos2(rr.right() - 10.0, rr.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                mk.display(),
+                                vfont.clone(),
+                                c,
+                            );
+                        }
+                    }
+                    // hover card
+                    let over_name = rresp.hover_pos().is_some_and(|p| {
+                        p.x < rr.right() - if diode_table { 226.0 } else { 150.0 }
+                    });
+                    if rresp.hovered() && !over_name && self.dib.rename.is_none() {
+                        rresp.on_hover_ui_at_pointer(|ui| {
+                            for &i in &idxs {
+                                let mk = &self.dib.marks[i];
+                                ui.horizontal(|ui| {
+                                    pill(ui, &mk.mode);
+                                    if mk.is_diode() {
+                                        ui.label(RichText::new(&mk.diode_type).small());
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(if mk.line.is_empty() {
+                                        "(no line name)"
+                                    } else {
+                                        &mk.line
+                                    })
+                                    .strong(),
+                                );
+                                ui.label(RichText::new(mk.display()).monospace().size(20.0));
+                                if !mk.note.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("Note: {}", mk.note)).color(YELLOW),
+                                    );
+                                }
+                                ui.label(
+                                    RichText::new(format!("{} · {}", mk.wo, mk.device))
+                                        .small()
+                                        .color(DIM),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        mk.ts
+                                            .map(|t| {
+                                                t.format("%a, %b %-d, %-I:%M:%S %p").to_string()
+                                            })
+                                            .unwrap_or_default(),
+                                    )
+                                    .small()
+                                    .color(DIM),
+                                );
+                                ui.separator();
+                            }
+                        });
+                    }
+                }
+            });
+        // pager
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui
+                .button("Open history")
+                .on_hover_text("All jobs, filters, export to Excel")
+                .clicked()
+            {
+                self.dib.hw.open = true;
+                self.dib.hw.job = self.job.wo.clone();
+                self.dib.hw.mode = if self.dib.hist_all {
+                    String::new()
+                } else {
+                    label.clone()
+                };
+                self.dib.hw.page = 0;
+                self.dib_reload_marks();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(self.dib.hist_page + 1 < pages, egui::Button::new("›"))
+                    .clicked()
+                {
+                    self.dib.hist_page += 1;
+                }
+                for p in (0..pages).rev() {
+                    if pages > 7
+                        && p != 0
+                        && p != pages - 1
+                        && (p as i64 - self.dib.hist_page as i64).abs() > 1
+                    {
+                        continue;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(format!("{}", p + 1))
+                                .selected(p == self.dib.hist_page),
+                        )
+                        .clicked()
+                    {
+                        self.dib.hist_page = p;
+                    }
+                }
+                if ui
+                    .add_enabled(self.dib.hist_page > 0, egui::Button::new("‹"))
+                    .clicked()
+                {
+                    self.dib.hist_page -= 1;
+                }
+                ui.label(RichText::new(format!("{}", drows.len())).small().color(DIM));
+            });
+        });
+        if let Some(d) = set_dtype {
+            self.job.diode_direct = d;
+            self.dib_toast(
+                if d {
+                    "Diode direct · black probe on ground"
+                } else {
+                    "Diode indirect · red probe on ground"
+                },
+                now,
+            );
+        }
+        if let Some(t) = copy_req {
+            ui.ctx().copy_text(t.clone());
+            self.dib_toast(format!("Copied “{t}”"), now);
+        }
+        if let Some((ids, text)) = rename_req {
+            self.dib_rename(&ids, text.trim(), now);
+        }
+    }
+
+    /// Rename the line of these marks (in memory and in their files).
+    pub(super) fn dib_rename(&mut self, ids: &[usize], text: &str, now: f64) {
+        let mut by_file: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
+        for &i in ids {
+            let m = &mut self.dib.marks[i];
+            m.line = text.to_owned();
+            match by_file.iter_mut().find(|(f, _)| *f == m.file) {
+                Some((_, v)) => v.push(m.ts_raw.clone()),
+                None => by_file.push((m.file.clone(), vec![m.ts_raw.clone()])),
+            }
+        }
+        // the open file must be closed before rewriting it
+        self.job_ui.recorder.close();
+        let mut ok = true;
+        for (f, ts) in by_file {
+            if history::rename_line(&f, &ts, text).is_err() {
+                ok = false;
+            }
+        }
+        self.dib_toast(
+            if !ok {
+                "⚠ Could not rename in the file".to_owned()
+            } else if text.is_empty() {
+                "Line name removed".to_owned()
+            } else {
+                format!("Renamed to {text}")
+            },
+            now,
+        );
+    }
+
+    fn dib_right(&mut self, ui: &mut egui::Ui, now: f64) {
+        ui.add_space(8.0);
+        if self.metermode == MeterMode::Temp {
+            self.cal_panel(ui, now);
+            return;
+        }
+        self.dib_mark_row(ui, now);
+        ui.add_space(6.0);
+        let rpp = self.job.rows_per_page.clamp(5, 20);
+        self.dib_history_panel(ui, now, rpp);
+    }
+
+    fn dib_center(&mut self, ui: &mut egui::Ui, now: f64, compact: bool) {
+        let label = self.dib_mode_label();
+        if !compact {
+            ui.add_space(8.0);
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add(egui::Button::new("Graph").selected(!self.dib.tab_hist))
+                .clicked()
+            {
+                self.dib.tab_hist = false;
+            }
+            if ui
+                .add(egui::Button::new("Histogram").selected(self.dib.tab_hist))
+                .clicked()
+            {
+                self.dib.tab_hist = true;
+            }
+        });
+        if self.dib.tab_hist {
+            super::graph::show_histogram(
+                ui,
+                &mut self.hist_values,
+                self.curr_meas,
+                self.metermode,
+                &mut self.graph_config,
+                self.hist_bar_color,
+                &mut self.hist_collect_active,
+                &mut self.hist_collect_interval_ms,
+                &mut self.hist_mem_depth,
+                self.hist_mem_depth_max,
+            );
+            return;
+        }
+        self.dib.graph.toolbar(ui, &label, self.curr_meas, now);
+        let target = if self.metermode == MeterMode::Temp {
+            self.cal_target()
+        } else {
+            None
+        };
+        let bottom = if compact { 0.0 } else { 46.0 };
+        let h = (ui.available_height() - bottom).max(120.0);
+        let hint = "Drag = measure · scroll = zoom · Shift+scroll or drag the time labels = go back · double-click = Live";
+        let mut stats = None;
+        ui.allocate_ui(Vec2::new(ui.available_width(), h), |ui| {
+            stats = self
+                .dib
+                .graph
+                .show(ui, &self.dib.trace, &label, now, target);
+        })
+        .response
+        .on_hover_text(hint);
+        if let Some(r) = self.dib.graph.want_png.take() {
+            if r != egui::Rect::NOTHING {
+                self.dib.png_rect = Some(r);
+                ui.ctx()
+                    .send_viewport_cmd(
+                        egui::ViewportCommand::Screenshot(egui::UserData::default()),
+                    );
+            } else {
+                self.dib.graph.want_png = Some(r);
+            }
+        }
+        ui.horizontal(|ui| {
+            let (u, k) = super::dib_graph::axis_unit(
+                &label,
+                stats.map(|s| s.0).unwrap_or(0.0),
+                stats.map(|s| s.2).unwrap_or(0.0),
+            );
+            let f = |v: f64| super::dib_graph::fmt_val(v * k, u);
+            for (n, v) in [
+                ("min", stats.map(|s| s.0)),
+                ("avg", stats.map(|s| s.1)),
+                ("max", stats.map(|s| s.2)),
+            ] {
+                ui.label(
+                    RichText::new(format!("{n} {}", v.map(f).unwrap_or("-".into())))
+                        .monospace()
+                        .size(11.0)
+                        .color(Color32::from_gray(200)),
+                );
+                ui.add_space(8.0);
+            }
+        });
+        if compact {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Update interval").small().color(DIM));
+            let mut ms = self.graph_update_interval_ms as f64;
+            if ui
+                .add(
+                    egui::Slider::new(&mut ms, 20.0..=1000.0)
+                        .suffix(" ms")
+                        .step_by(10.0),
+                )
+                .changed()
+            {
+                self.graph_update_interval_ms = ms as u64;
+            }
+            ui.add_space(12.0);
+            ui.label(RichText::new("Keep in memory").small().color(DIM));
+            egui::ComboBox::from_id_salt("keep_mem")
+                .selected_text(match self.job.keep_secs {
+                    600 => "10 min",
+                    3600 => "1 hour",
+                    _ => "8 hours",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.job.keep_secs, 600, "10 min");
+                    ui.selectable_value(&mut self.job.keep_secs, 3600, "1 hour");
+                    ui.selectable_value(&mut self.job.keep_secs, 28_800, "8 hours");
+                });
+        });
+    }
+
+    /// Save the graph image after a screenshot comes back.
+    pub(super) fn dib_handle_screenshot(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(rect) = self.dib.png_rect else {
+            return;
+        };
+        let shot = ctx.input(|i| {
+            i.raw.events.iter().find_map(|e| {
+                if let egui::Event::Screenshot { image, .. } = e {
+                    Some(image.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        let Some(img) = shot else { return };
+        self.dib.png_rect = None;
+        let ppp = ctx.pixels_per_point();
+        let region = img.region(&rect, Some(ppp));
+        let (w, h) = (region.size[0] as u32, region.size[1] as u32);
+        let bytes: Vec<u8> = region.pixels.iter().flat_map(|c| c.to_array()).collect();
+        let name = format!(
+            "{}_graph_{}.png",
+            if self.job.wo.is_empty() {
+                "NO-WO".to_owned()
+            } else {
+                job::file_part(&self.job.wo)
+            },
+            chrono::Local::now().format("%Y-%m-%d_%H%M%S")
+        );
+        let path = self.job.folder_path().join(name);
+        let _ = std::fs::create_dir_all(self.job.folder_path());
+        let res = image::RgbaImage::from_raw(w, h, bytes).map(|im| im.save(&path));
+        match res {
+            Some(Ok(())) => self.dib_toast(format!("Graph saved · {}", path.display()), now),
+            _ => self.dib_toast("⚠ Could not save the graph image", now),
+        }
+    }
+
+    /// Bottom bar: Settings, version, file.
+    fn dib_footer(&mut self, ui: &mut egui::Ui, now: f64) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui
+                .button("⚙ Settings")
+                .on_hover_text("Settings (Ctrl+,)")
+                .clicked()
+            {
+                self.dib.settings_open = !self.dib.settings_open;
+            }
+            ui.label(
+                RichText::new(format!("RustyMeter v{} · Dibary build", super::VERSION))
+                    .small()
+                    .color(Color32::from_gray(110)),
+            );
+            if let Some((msg, until)) = &self.dib.toast {
+                if now < *until {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new(msg.clone()).color(Color32::WHITE));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(300));
+                } else {
+                    self.dib.toast = None;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let p = self.job_csv_path();
+                ui.label(
+                    RichText::new(format!("Saving to {}", p.display()))
+                        .small()
+                        .color(Color32::from_gray(110)),
+                );
+            });
+        });
+        ui.add_space(4.0);
+    }
+
+    /// The whole Dibary screen (called instead of the classic one).
+    pub(super) fn show_dibary(&mut self, ui: &mut egui::Ui, connect_now: &mut bool) {
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        self.dib_init(&ctx);
+        self.dib_apply_view(&ctx);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.job.clean_exit = true;
+            self.job_on_close();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
+            self.dib.settings_open = !self.dib.settings_open;
+        }
+        self.dib_handle_screenshot(&ctx, now);
+        let mini = self.job.mini;
+
+        egui::Panel::top("job_header").show(ui, |ui| {
+            self.show_job_header(ui);
+        });
+        if !mini {
+            egui::Panel::bottom("dib_footer").show(ui, |ui| {
+                self.dib_footer(ui, now);
+            });
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            if mini {
+                self.dib_mini(ui, now);
+            } else {
+                egui::Panel::left("dib_left")
+                    .exact_size(372.0)
+                    .resizable(false)
+                    .show(ui, |ui| {
+                        self.dib_left(ui, now);
+                    });
+                egui::Panel::right("dib_right")
+                    .exact_size(452.0)
+                    .resizable(false)
+                    .show(ui, |ui| {
+                        self.dib_right(ui, now);
+                    });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    self.dib_center(ui, now, false);
+                });
+            }
+        });
+        self.dib_connection_popup(&ctx, connect_now);
+        self.dib_settings(&ctx, now);
+        self.dib_history_window(&ctx, now);
+        self.dib_resume_prompt(&ctx, now);
+        self.cal_dialogs(&ctx, now);
+        // old windows still reachable from Settings
+        self.show_settings(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_agent_window(&ctx);
+        ctx.request_repaint_after(std::time::Duration::from_millis(
+            std::cmp::min(self.graph_update_interval_ms, self.poll_interval_ms).max(30),
+        ));
+    }
+
+    fn dib_mini(&mut self, ui: &mut egui::Ui, now: f64) {
+        let compact = self.job.compact;
+        self.dib_lcd(ui, if compact { 70.0 } else { 86.0 });
+        if compact {
+            return;
+        }
+        ui.add_space(6.0);
+        self.dib_mode_buttons(ui, false);
+        ui.add_space(4.0);
+        let h = 250.0;
+        ui.allocate_ui(Vec2::new(ui.available_width(), h), |ui| {
+            self.dib_center(ui, now, true);
+        });
+        ui.add_space(6.0);
+        if self.metermode == MeterMode::Temp {
+            ui.label(RichText::new("Temperature calibration is in the full window.").color(DIM));
+            return;
+        }
+        self.dib_mark_row(ui, now);
+        ui.add_space(4.0);
+        let rpp = self.job.rows_per_page.clamp(5, 20);
+        self.dib_history_panel(ui, now, rpp);
+    }
+
+    fn dib_resume_prompt(&mut self, ctx: &egui::Context, now: f64) {
+        if !self.dib.resume_prompt {
+            return;
+        }
+        let wo = self.job.wo.clone();
+        let dev = self.job.device.clone();
+        let path = self.job_csv_path();
+        let (rows, last) = std::fs::read_to_string(&path)
+            .map(|t| {
+                let n = t.lines().count().saturating_sub(1);
+                let last = t
+                    .lines()
+                    .last()
+                    .and_then(|l| l.split(',').next())
+                    .unwrap_or("")
+                    .to_owned();
+                (n, last)
+            })
+            .unwrap_or((0, String::new()));
+        egui::Modal::new(egui::Id::new("resume_prompt")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new("⚠ RustyMeter didn't close normally last time").color(Color32::from_rgb(0xff, 0xb3, 0x6b)));
+            let title = if job::is_misc_id(&wo) { format!("Continue misc job {wo}?") } else { format!("Continue {wo}?") };
+            ui.label(RichText::new(title).size(18.0).strong().color(YELLOW));
+            ui.label(format!("{}{} readings saved today{}", if dev.is_empty() { String::new() } else { format!("{dev} · ") }, rows, if last.is_empty() { String::new() } else { format!(" · last {}", &last[11.min(last.len())..16.min(last.len())]) }));
+            ui.label(RichText::new("Nothing was lost: every reading was already in the file. Continue keeps writing to the same file.").small().color(DIM));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Continue job").fill(BLUE_BTN)).clicked() {
+                        self.dib.resume_prompt = false;
+                        self.dib_toast(format!("Continuing {wo} · same file"), now);
+                    }
+                    if ui.button("Start a new job").clicked() {
+                        self.dib.resume_prompt = false;
+                        self.job_new_pub(now);
+                    }
+                    if ui.button("Start a misc job").clicked() {
+                        self.dib.resume_prompt = false;
+                        self.job_misc_pub(now);
+                    }
+                });
+            });
+        });
+    }
+
+    // -------------------------------------------------------------- settings
+
+    fn dib_settings(&mut self, ctx: &egui::Context, now: f64) {
+        if !self.dib.settings_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, [-8.0, 64.0])
+            .default_width(400.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().min_scrolled_height(ctx.content_rect().height() - 150.0).max_height(ctx.content_rect().height() - 150.0).show(ui, |ui| {
+                    ui.set_width(390.0);
+                    let sec = |ui: &mut egui::Ui, t: &str| {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(t.to_uppercase()).size(10.5).color(Color32::from_gray(130)));
+                        ui.add_space(2.0);
+                    };
+                    let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
+                        });
+                    };
+                    sec(ui, "Files and logs");
+                    ui.horizontal(|ui| {
+                        ui.label("Save folder");
+                        ui.label(RichText::new(self.job.folder_path().display().to_string()).monospace().small().color(GREEN));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Open folder").clicked() {
+                                let p = self.job.folder_path();
+                                let _ = std::fs::create_dir_all(&p);
+                                open_in_file_manager(&p);
+                            }
+                            if ui.button("Browse…").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().set_directory(self.job.folder_path()).pick_folder() {
+                                    self.job_ui.recorder.close();
+                                    self.job.folder = p.to_string_lossy().into_owned();
+                                    self.dib.recent_at = -100.0;
+                                    self.dib_reload_marks();
+                                }
+                            }
+                        });
+                    });
+                    ui.label(RichText::new("File name: <work order>_<device>_<date>.csv").small().color(DIM));
+                    let keep = &mut self.job.keep_csv_days;
+                    row(ui, "Keep CSV files", &mut |ui| {
+                        egui::ComboBox::from_id_salt("keep_csv").selected_text(match *keep { 0 => "Forever", 365 => "1 year", _ => "90 days" }).show_ui(ui, |ui| {
+                            ui.selectable_value(keep, 0, "Forever");
+                            ui.selectable_value(keep, 365, "1 year");
+                            ui.selectable_value(keep, 90, "90 days");
+                        });
+                    });
+                    ui.checkbox(&mut self.job.net_copy, "Also copy reports to a network folder");
+                    if self.job.net_copy {
+                        ui.horizontal(|ui| {
+                            ui.label("Network folder");
+                            ui.add(egui::TextEdit::singleline(&mut self.job.net_folder).hint_text(r"\\SERVER\RustyMeter").desired_width(220.0));
+                        });
+                        ui.label(RichText::new("Saves on this PC first (works offline), then copies when the folder is reachable.").small().color(DIM));
+                    }
+                    sec(ui, "Recording");
+                    ui.checkbox(&mut self.job.rec_on, "Record (always on when the app starts)");
+                    let every = &mut self.job.rec_every_ms;
+                    row(ui, "Save a row every", &mut |ui| {
+                        egui::ComboBox::from_id_salt("rec_every").selected_text(format!("{} s", *every / 1000)).show_ui(ui, |ui| {
+                            ui.selectable_value(every, 1000, "1 s");
+                            ui.selectable_value(every, 2000, "2 s");
+                            ui.selectable_value(every, 5000, "5 s");
+                        });
+                    });
+                    let when = &mut self.job.report_when;
+                    row(ui, "Make Excel report", &mut |ui| {
+                        let names = ["Job change + app close", "Job change only", "Only when I press Save"];
+                        egui::ComboBox::from_id_salt("rep_when").selected_text(names[(*when as usize).min(2)]).width(190.0).show_ui(ui, |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                ui.selectable_value(when, i as u8, *n);
+                            }
+                        });
+                    });
+                    sec(ui, "Job");
+                    ui.horizontal(|ui| {
+                        ui.label("Work order prefix");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.job.wo_prefix).desired_width(110.0));
+                        });
+                    });
+                    let digits = &mut self.job.wo_digits;
+                    row(ui, "Digits", &mut |ui| {
+                        egui::ComboBox::from_id_salt("wo_digits").selected_text(format!("{}", *digits)).show_ui(ui, |ui| {
+                            for d in 4..=8 {
+                                ui.selectable_value(digits, d, format!("{d}"));
+                            }
+                        });
+                    });
+                    let lang = &mut self.job.report_lang;
+                    row(ui, "Report language", &mut |ui| {
+                        egui::ComboBox::from_id_salt("rep_lang").selected_text(match lang.as_str() { "es" => "Español", "en+es" => "English + Español", _ => "English" }).show_ui(ui, |ui| {
+                            ui.selectable_value(lang, "en".to_owned(), "English");
+                            ui.selectable_value(lang, "en+es".to_owned(), "English + Español");
+                            ui.selectable_value(lang, "es".to_owned(), "Español");
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Report shop name");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.job.report_shop).desired_width(210.0));
+                        });
+                    });
+                    sec(ui, "Meter");
+                    let baud = &mut self.baud_rate;
+                    row(ui, "Baud rate", &mut |ui| {
+                        egui::ComboBox::from_id_salt("baud").selected_text(format!("{}", *baud)).show_ui(ui, |ui| {
+                            for b in [9600u32, 19200, 38400, 57600, 115200] {
+                                ui.selectable_value(baud, b, format!("{b}"));
+                            }
+                        });
+                    });
+                    if ui.button("More meter settings…").on_hover_text("Serial details, thresholds, colors").clicked() {
+                        self.settings_open = true;
+                    }
+                    sec(ui, "Windows");
+                    ui.label(RichText::new("Window size and position are remembered.").small().color(DIM));
+                    ui.checkbox(&mut self.job.crash_prompt, "Offer to continue the last job after a crash");
+                    ui.checkbox(&mut self.job.start_pinned, "Mini window starts pinned on top");
+                    let rpp = &mut self.job.rows_per_page;
+                    row(ui, "History rows per page", &mut |ui| {
+                        egui::ComboBox::from_id_salt("rpp").selected_text(format!("{}", *rpp)).show_ui(ui, |ui| {
+                            for n in [10usize, 15] {
+                                ui.selectable_value(rpp, n, format!("{n}"));
+                            }
+                        });
+                    });
+                    sec(ui, "Hotkeys (AutoHotkey script)");
+                    for (a, b) in [("VDC / Ohm / Cont / Diode", "Ctrl+Shift+Alt+V / O / C / D"), ("Reset graph", "Ctrl+Shift+Alt+R"), ("Start / stop recording", "Ctrl+Shift+Alt+S"), ("Settings", "Ctrl+,")] {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(a).small());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(b).monospace().small().color(YELLOW));
+                            });
+                        });
+                    }
+                    sec(ui, "Advanced");
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        if ui.checkbox(&mut self.agent_control, "Allow agent control").changed() && self.agent_control {
+                            self.agent_listen = true;
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Agent…").clicked() {
+                                self.agent_open = true;
+                            }
+                            if ui.button("New window").clicked() {
+                                let _ = crate::profile::open_new_window();
+                            }
+                        });
+                    }
+                });
+            });
+        if !open {
+            self.dib.settings_open = false;
+        }
+        let _ = now;
+    }
+
+    // ------------------------------------------------------- history window
+
+    fn dib_history_window(&mut self, ctx: &egui::Context, now: f64) {
+        if !self.dib.hw.open {
+            return;
+        }
+        let mut open = true;
+        let screen = ctx.content_rect();
+        egui::Window::new("RustyMeter · History")
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([screen.width().min(1180.0) - 40.0, screen.height() - 120.0])
+            .show(ctx, |ui| {
+                self.dib_history_window_ui(ui, now);
+            });
+        if !open {
+            self.dib.hw.open = false;
+        }
+    }
+
+    pub(super) fn hw_filtered(&self) -> Vec<usize> {
+        let hw = &self.dib.hw;
+        let today = chrono::Local::now().date_naive();
+        let from = match hw.date {
+            HwDate::Today => Some(today),
+            HwDate::Week => Some(
+                today
+                    - chrono::Duration::days(
+                        chrono::Datelike::weekday(&today).num_days_from_sunday() as i64,
+                    ),
+            ),
+            HwDate::Month => chrono::NaiveDate::from_ymd_opt(
+                chrono::Datelike::year(&today),
+                chrono::Datelike::month(&today),
+                1,
+            ),
+            HwDate::All => None,
+        };
+        let q = hw.search.trim().to_lowercase();
+        let mut v: Vec<usize> = self
+            .dib
+            .marks
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| hw.mode.is_empty() || m.mode == hw.mode)
+            .filter(|(_, m)| hw.job.is_empty() || m.wo == hw.job)
+            .filter(|(_, m)| from.is_none_or(|f| m.ts.is_some_and(|t| t.date() >= f)))
+            .filter(|(_, m)| {
+                q.is_empty()
+                    || [
+                        &m.line,
+                        &m.note,
+                        &m.device,
+                        &m.wo,
+                        &m.display(),
+                        &m.mode,
+                        &m.diode_type,
+                    ]
+                    .iter()
+                    .any(|t| t.to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if hw.oldest_first {
+            v.reverse();
+        }
+        v
+    }
+
+    fn dib_history_window_ui(&mut self, ui: &mut egui::Ui, now: f64) {
+        // filters
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Mode").small().color(DIM));
+                let m = &mut self.dib.hw.mode;
+                egui::ComboBox::from_id_salt("hw_mode")
+                    .selected_text(if m.is_empty() { "All" } else { m.as_str() })
+                    .width(80.0)
+                    .show_ui(ui, |ui| {
+                        for (v, n) in [
+                            ("", "All"),
+                            ("Diode", "Diode"),
+                            ("VDC", "VDC"),
+                            ("Ohm", "Ohm"),
+                            ("Cont", "Cont"),
+                            ("Temp", "Temp"),
+                        ] {
+                            changed |= ui.selectable_value(m, v.to_owned(), n).changed();
+                        }
+                    });
+            });
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Date").small().color(DIM));
+                let d = &mut self.dib.hw.date;
+                egui::ComboBox::from_id_salt("hw_date")
+                    .selected_text(match d {
+                        HwDate::Today => "Today",
+                        HwDate::Week => "This week",
+                        HwDate::Month => "This month",
+                        HwDate::All => "All",
+                    })
+                    .width(90.0)
+                    .show_ui(ui, |ui| {
+                        for (v, n) in [
+                            (HwDate::Today, "Today"),
+                            (HwDate::Week, "This week"),
+                            (HwDate::Month, "This month"),
+                            (HwDate::All, "All"),
+                        ] {
+                            changed |= ui.selectable_value(d, v, n).changed();
+                        }
+                    });
+            });
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Job").small().color(DIM));
+                changed |= self.dib_job_search_box(ui, now);
+            });
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Search").small().color(DIM));
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.dib.hw.search)
+                            .hint_text("Line, note, device, value…")
+                            .desired_width(ui.available_width() - 260.0),
+                    )
+                    .changed();
+            });
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Sort").small().color(DIM));
+                if ui
+                    .button(if self.dib.hw.oldest_first {
+                        "Oldest first"
+                    } else {
+                        "Newest first"
+                    })
+                    .clicked()
+                {
+                    self.dib.hw.oldest_first = !self.dib.hw.oldest_first;
+                    changed = true;
+                }
+            });
+            ui.vertical(|ui| {
+                ui.label(" ");
+                if ui.button("Export to Excel").clicked() {
+                    let ids = self.hw_filtered();
+                    match super::report::export_history(
+                        &self.job.folder_path(),
+                        &self.dib.marks,
+                        &ids,
+                    ) {
+                        Ok(p) => self.dib_toast(
+                            format!("Exported {} readings · {}", ids.len(), p.display()),
+                            now,
+                        ),
+                        Err(e) => self.dib_toast(format!("⚠ Export failed: {e}"), now),
+                    }
+                }
+            });
+        });
+        if changed {
+            self.dib.hw.page = 0;
+        }
+        ui.separator();
+        let ids = self.hw_filtered();
+        let mode = self.dib.hw.mode.clone();
+        let diode = mode == "Diode";
+        let all = mode.is_empty();
+        // rows: diode paired when diode readings can appear
+        enum R {
+            One(usize),
+            Pair(Pair),
+        }
+        let rows: Vec<R> = if diode || all {
+            let dio: Vec<usize> = ids
+                .iter()
+                .copied()
+                .filter(|&i| self.dib.marks[i].is_diode())
+                .collect();
+            let mut pairs = history::pair_diode(&self.dib.marks, &dio);
+            let mut out = Vec::new();
+            for &i in &ids {
+                if self.dib.marks[i].is_diode() {
+                    if let Some(pos) = pairs
+                        .iter()
+                        .position(|p| p.ind == Some(i) || p.dir == Some(i))
+                    {
+                        out.push(R::Pair(pairs.remove(pos)));
+                    }
+                } else {
+                    out.push(R::One(i));
+                }
+            }
+            out
+        } else {
+            ids.iter().map(|&i| R::One(i)).collect()
+        };
+        let per = 25;
+        let pages = rows.len().div_ceil(per).max(1);
+        self.dib.hw.page = self.dib.hw.page.min(pages - 1);
+        let mut cols: Vec<&str> = vec!["Time"];
+        if !diode {
+            cols.push("Mode");
+        }
+        cols.push("Line");
+        if diode || all {
+            cols.extend(["Indirect", "Direct", "Ratio"]);
+        }
+        if !diode {
+            cols.push("Value");
+        }
+        cols.extend(["Note", "Work order", "Device"]);
+        let mut rename_req: Option<(Vec<usize>, String)> = None;
+        let avail = ui.available_height() - 34.0;
+        egui::ScrollArea::vertical()
+            .max_height(avail)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("hw_grid")
+                    .striped(true)
+                    .spacing([18.0, 6.0])
+                    .min_col_width(40.0)
+                    .show(ui, |ui| {
+                        for c in &cols {
+                            ui.label(RichText::new(*c).strong());
+                        }
+                        ui.end_row();
+                        let mut last_day = String::new();
+                        for r in rows.iter().skip(self.dib.hw.page * per).take(per) {
+                            let idxs: Vec<usize> = match r {
+                                R::One(i) => vec![*i],
+                                R::Pair(p) => [p.ind, p.dir].iter().flatten().copied().collect(),
+                            };
+                            let m = self.dib.marks[idxs[0]].clone();
+                            let day =
+                                m.ts.map(|t| t.format("%A, %b %-d").to_string())
+                                    .unwrap_or_default();
+                            if day != last_day {
+                                ui.label(
+                                    RichText::new(&day)
+                                        .strong()
+                                        .color(Color32::from_rgb(0x7f, 0xc7, 0xff)),
+                                );
+                                ui.end_row();
+                                last_day = day;
+                            }
+                            ui.label(
+                                RichText::new(
+                                    m.ts.map(|t| t.format("%-I:%M %p").to_string())
+                                        .unwrap_or_default(),
+                                )
+                                .color(DIM),
+                            );
+                            if !diode {
+                                pill(ui, &m.mode);
+                            }
+                            // line (click = copy, double-click / Shift+click / ✎ = rename)
+                            let renaming = self.dib.rename.as_ref().is_some_and(|x| x.0 == idxs);
+                            if renaming {
+                                let (_, text, first) = self.dib.rename.as_mut().unwrap();
+                                let te =
+                                    ui.add(egui::TextEdit::singleline(text).desired_width(180.0));
+                                if *first {
+                                    te.request_focus();
+                                    *first = false;
+                                }
+                                let (enter, esc) = ui.input(|i| {
+                                    (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape))
+                                });
+                                if esc {
+                                    self.dib.rename = None;
+                                } else if te.lost_focus() || enter {
+                                    let t = self.dib.rename.take().map(|x| x.1).unwrap_or_default();
+                                    rename_req = Some((idxs.clone(), t));
+                                }
+                            } else {
+                                let txt = if m.line.is_empty() {
+                                    RichText::new("+ add line").color(Color32::from_gray(100))
+                                } else {
+                                    RichText::new(&m.line).strong()
+                                };
+                                let resp = ui
+                                    .add(
+                                        egui::Label::new(txt)
+                                            .sense(Sense::click())
+                                            .selectable(false),
+                                    )
+                                    .on_hover_text(
+                                        "Click = copy · double-click or Shift+click = rename",
+                                    );
+                                if resp.double_clicked()
+                                    || (resp.clicked()
+                                        && (m.line.is_empty() || ui.input(|i| i.modifiers.shift)))
+                                {
+                                    self.dib.rename = Some((idxs.clone(), m.line.clone(), true));
+                                } else if resp.clicked() {
+                                    ui.ctx().copy_text(m.line.clone());
+                                }
+                            }
+                            let valtxt = |i: Option<usize>| -> RichText {
+                                match i {
+                                    Some(i) => {
+                                        let mk = &self.dib.marks[i];
+                                        RichText::new(format!(
+                                            "{}{}",
+                                            mk.display(),
+                                            if mk.is_short() { " ⚠" } else { "" }
+                                        ))
+                                        .monospace()
+                                        .color(if mk.is_short() { RED } else { Color32::WHITE })
+                                    }
+                                    None => RichText::new("—").color(Color32::from_gray(80)),
+                                }
+                            };
+                            match r {
+                                R::Pair(p) => {
+                                    ui.label(valtxt(p.ind));
+                                    ui.label(valtxt(p.dir));
+                                    ui.label(
+                                        RichText::new(
+                                            p.ratio(&self.dib.marks)
+                                                .map(|x| format!("{x:.1}×"))
+                                                .unwrap_or_default(),
+                                        )
+                                        .monospace()
+                                        .color(DIM),
+                                    );
+                                    if !diode {
+                                        ui.label("");
+                                    }
+                                }
+                                R::One(i) => {
+                                    if all {
+                                        ui.label("");
+                                        ui.label("");
+                                        ui.label("");
+                                    }
+                                    ui.label(valtxt(Some(*i)));
+                                }
+                            }
+                            let note = idxs
+                                .iter()
+                                .map(|&i| self.dib.marks[i].note.clone())
+                                .find(|n| !n.is_empty())
+                                .unwrap_or_default();
+                            ui.label(RichText::new(note).color(YELLOW));
+                            ui.label(RichText::new(&m.wo).color(if job::is_misc_id(&m.wo) {
+                                super::job_ui::MISC_BLUE
+                            } else {
+                                YELLOW
+                            }));
+                            ui.label(&m.device);
+                            ui.end_row();
+                        }
+                    });
+                if rows.is_empty() {
+                    ui.label(RichText::new("No readings match these filters").color(DIM));
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{} rows ({} readings)", rows.len(), ids.len()))
+                    .small()
+                    .color(DIM),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for p in (0..pages).rev() {
+                    if pages > 9
+                        && p != 0
+                        && p != pages - 1
+                        && (p as i64 - self.dib.hw.page as i64).abs() > 1
+                    {
+                        continue;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(format!("{}", p + 1)).selected(p == self.dib.hw.page),
+                        )
+                        .clicked()
+                    {
+                        self.dib.hw.page = p;
+                    }
+                }
+            });
+        });
+        if let Some((ids, t)) = rename_req {
+            self.dib_rename(&ids, t.trim(), now);
+        }
+    }
+
+    /// Job filter as a search box with the list of jobs (newest first).
+    fn dib_job_search_box(&mut self, ui: &mut egui::Ui, now: f64) -> bool {
+        self.dib_refresh_recent(now);
+        let mut changed = false;
+        let label = if self.dib.hw.job.is_empty() {
+            String::new()
+        } else {
+            let dev = self
+                .dib
+                .recent
+                .iter()
+                .find(|j| j.wo == self.dib.hw.job)
+                .map(|j| j.device.clone())
+                .unwrap_or_default();
+            if dev.is_empty() {
+                self.dib.hw.job.clone()
+            } else {
+                format!("{} · {}", self.dib.hw.job, dev)
+            }
+        };
+        let id = ui.make_persistent_id("hw_job_box");
+        let mut text = if self.dib.hw.job_list_open {
+            self.dib.hw.job_query.clone()
+        } else {
+            label
+        };
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .hint_text("All jobs · type to search")
+                .desired_width(320.0)
+                .id(id),
+        );
+        if r.gained_focus() || r.clicked() {
+            if !self.dib.hw.job_list_open {
+                self.dib.hw.job_list_open = true;
+                self.dib.hw.job_query.clear();
+            }
+        }
+        if self.dib.hw.job_list_open && r.changed() {
+            self.dib.hw.job_query = text.clone();
+        }
+        if self.dib.hw.job_list_open {
+            let q = self.dib.hw.job_query.clone();
+            let list: Vec<JobInfo> = self
+                .dib
+                .recent
+                .iter()
+                .filter(|j| job::job_matches(j, &q, job::SearchScope::All))
+                .cloned()
+                .collect();
+            let total = self.dib.recent.len();
+            let mut pick: Option<String> = None;
+            let area = egui::Area::new(id.with("list"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(r.rect.left_bottom() + Vec2::new(0.0, 4.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_width(400.0);
+                        ui.label(
+                            RichText::new(if q.trim().is_empty() {
+                                format!("{total} jobs · newest first · type a number or device")
+                            } else {
+                                format!("{} of {total} jobs match", list.len())
+                            })
+                            .small()
+                            .color(DIM),
+                        );
+                        egui::ScrollArea::vertical()
+                            .max_height(340.0)
+                            .show(ui, |ui| {
+                                if q.trim().is_empty()
+                                    && ui
+                                        .selectable_label(
+                                            self.dib.hw.job.is_empty(),
+                                            RichText::new("All jobs").strong(),
+                                        )
+                                        .clicked()
+                                {
+                                    pick = Some(String::new());
+                                }
+                                for j in &list {
+                                    let txt = if j.device.is_empty() {
+                                        j.wo.clone()
+                                    } else {
+                                        format!("{} · {}", j.wo, j.device)
+                                    };
+                                    let r = ui.horizontal(|ui| {
+                                        let r = ui.add(
+                                            egui::Button::selectable(self.dib.hw.job == j.wo, txt)
+                                                .truncate()
+                                                .min_size(Vec2::new(320.0, 0.0)),
+                                        );
+                                        ui.label(
+                                            RichText::new(j.last.format("%b %-d").to_string())
+                                                .small()
+                                                .color(DIM),
+                                        );
+                                        r
+                                    });
+                                    if r.inner.clicked() {
+                                        pick = Some(j.wo.clone());
+                                    }
+                                }
+                                if list.is_empty() {
+                                    ui.label(RichText::new("No jobs match").color(DIM));
+                                }
+                            });
+                    });
+                });
+            let area_rect = area.response.rect;
+            let (enter, esc) =
+                ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+            if enter && pick.is_none() {
+                pick = Some(if q.trim().is_empty() {
+                    String::new()
+                } else {
+                    list.first().map(|j| j.wo.clone()).unwrap_or_default()
+                });
+            }
+            if let Some(p) = pick {
+                self.dib.hw.job = p;
+                self.dib.hw.job_list_open = false;
+                changed = true;
+                ui.memory_mut(|m| m.surrender_focus(id));
+            } else if esc
+                || (!r.has_focus()
+                    && ui.input(|i| i.pointer.any_pressed())
+                    && ui.input(|i| {
+                        i.pointer
+                            .interact_pos()
+                            .is_some_and(|p| !area_rect.contains(p) && !r.rect.contains(p))
+                    }))
+            {
+                self.dib.hw.job_list_open = false;
+            }
+        }
+        changed
+    }
+}
+
+fn open_in_file_manager(p: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(p).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(p).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+}
