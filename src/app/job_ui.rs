@@ -16,6 +16,7 @@ const GREEN: Color32 = Color32::from_rgb(0x7e, 0xe2, 0xa8);
 /// Screen state for the job header (not saved).
 #[derive(Default)]
 pub struct JobUi {
+    pub report_error: Option<String>,
     pub recorder: Recorder,
     pub last_auto: f64,
     pub rec_since: Option<f64>,
@@ -32,7 +33,6 @@ pub struct JobUi {
     pub search: String,
     pub scope: SearchScope,
     pub jobs: Vec<JobInfo>,
-    pub toast: Option<(String, f64)>,
     pub saved: bool,
 }
 
@@ -120,7 +120,7 @@ impl super::MyApp {
     }
 
     fn job_toast(&mut self, msg: impl Into<String>, now: f64) {
-        self.job_ui.toast = Some((msg.into(), now + 3.0));
+        self.dib_toast(msg, now);
     }
 
     fn job_set(&mut self, wo: String, device: String, now: f64) {
@@ -212,8 +212,16 @@ impl super::MyApp {
     pub(super) fn job_save(&mut self, now: f64) {
         self.job_ui.recorder.close();
         self.job_ui.saved = true;
+        let had_wo = !self.job.wo.is_empty();
         match self.job_make_report(true) {
             Some(p) => self.job_toast(format!("Saved · {}", p.display()), now),
+            None if had_wo => {
+                let err = self.job_ui.report_error.take().unwrap_or_default();
+                self.job_toast(
+                    format!("⚠ Readings saved, but the Excel report failed: {err}"),
+                    now,
+                )
+            }
             None => {
                 let path = self.job_csv_path();
                 self.job_toast(format!("Saved · {}", path.display()), now)
@@ -494,10 +502,13 @@ impl super::MyApp {
                         return;
                     }
                     let path = self.job_csv_path();
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let name = if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
+                        String::new()
+                    } else {
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    };
                     ui.label(RichText::new(name).small().color(DIM))
                         .on_hover_text(path.display().to_string());
                     if self.job_ui.editing {
@@ -523,6 +534,8 @@ impl super::MyApp {
                                 .small()
                                 .color(RED),
                         );
+                    } else if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
+                        ui.label(RichText::new("pick a tool to start").small().color(DIM));
                     } else if self.job.rec_on
                         && self.connection_state != super::ConnectionState::Connected
                     {
@@ -573,7 +586,8 @@ impl super::MyApp {
                 }
             });
         });
-        if let Some((msg, until)) = &self.job_ui.toast {
+        // The full window shows messages in the footer; the mini window here.
+        if let Some((msg, until)) = self.dib.toast.as_ref().filter(|_| self.job.mini) {
             if now < *until {
                 ui.label(
                     RichText::new(msg.clone())
@@ -583,7 +597,7 @@ impl super::MyApp {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(250));
             } else {
-                self.job_ui.toast = None;
+                self.dib.toast = None;
             }
         }
         ui.add_space(4.0);
@@ -742,7 +756,7 @@ impl super::MyApp {
             }
             Err(err) => {
                 if manual {
-                    self.job_ui.recorder.last_error = Some(format!("Excel report: {err}"));
+                    self.job_ui.report_error = Some(err.clone());
                 }
                 log::warn!("report failed: {err}");
                 None

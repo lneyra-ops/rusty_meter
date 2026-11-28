@@ -66,10 +66,35 @@ pub fn load_marks(folder: &Path) -> Vec<Mark> {
         if job::wo_from_name(&name).is_none() {
             continue;
         }
-        out.extend(read_marks(&entry.path()));
+        out.extend(read_marks_cached(&entry.path()));
     }
     out.sort_by(|a, b| b.ts_raw.cmp(&a.ts_raw));
     out
+}
+
+/// read_marks, remembered per file until its size or time changes.
+fn read_marks_cached(path: &Path) -> Vec<Mark> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Key = (std::time::SystemTime, u64);
+    type Entry = (Key, Vec<Mark>);
+    static CACHE: Mutex<Option<HashMap<std::path::PathBuf, Entry>>> = Mutex::new(None);
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    let key: Key = (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len());
+    if let Ok(mut c) = CACHE.lock() {
+        let map = c.get_or_insert_with(HashMap::new);
+        if let Some((k, v)) = map.get(path) {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let v = read_marks(path);
+        map.insert(path.to_path_buf(), (key, v.clone()));
+        return v;
+    }
+    read_marks(path)
 }
 
 pub fn read_marks(path: &Path) -> Vec<Mark> {
@@ -132,6 +157,7 @@ pub fn rename_line(file: &Path, ts_list: &[String], new_line: &str) -> std::io::
 
 /// One History row in Diode: a line with its Indirect and Direct readings.
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct Pair {
     pub line: String,
     pub wo: String,
@@ -151,47 +177,122 @@ impl Pair {
 /// Pair Diode marks (newest first) into one row per line and job.
 /// Unnamed readings each get their own row.
 pub fn pair_diode(marks: &[Mark], idx: &[usize]) -> Vec<Pair> {
+    use std::collections::{HashMap, VecDeque};
     let mut rows: Vec<Pair> = Vec::new();
+    // rows (by index) that still have a free Indirect / Direct slot, per line + job
+    let mut free: HashMap<(String, String, bool), VecDeque<usize>> = HashMap::new();
     for &i in idx {
         let m = &marks[i];
         if !m.is_diode() {
             continue;
         }
         let direct = m.is_direct();
-        let slot_free = |p: &Pair| {
-            if direct {
-                p.dir.is_none()
-            } else {
-                p.ind.is_none()
-            }
-        };
+        let key = (m.line.clone(), m.wo.clone(), direct);
         let found = if m.line.is_empty() {
             None
         } else {
-            rows.iter_mut()
-                .find(|p| p.line == m.line && p.wo == m.wo && slot_free(p))
+            free.get_mut(&key).and_then(|q| q.pop_front())
         };
         match found {
-            Some(p) => {
+            Some(r) => {
                 if direct {
-                    p.dir = Some(i)
+                    rows[r].dir = Some(i)
                 } else {
-                    p.ind = Some(i)
+                    rows[r].ind = Some(i)
                 }
             }
-            None => rows.push(Pair {
-                line: m.line.clone(),
-                wo: m.wo.clone(),
-                ind: (!direct).then_some(i),
-                dir: direct.then_some(i),
-            }),
+            None => {
+                rows.push(Pair {
+                    line: m.line.clone(),
+                    wo: m.wo.clone(),
+                    ind: (!direct).then_some(i),
+                    dir: direct.then_some(i),
+                });
+                if !m.line.is_empty() {
+                    free.entry((m.line.clone(), m.wo.clone(), !direct))
+                        .or_default()
+                        .push_back(rows.len() - 1);
+                }
+            }
         }
     }
     rows
 }
 
+/// One row on screen: a single reading or a diode Indirect/Direct pair.
+pub enum Disp {
+    One(usize),
+    Pair(Pair),
+}
+
+/// Readings in `ids` order, with diode readings joined into pairs (each pair
+/// shown where its first reading is).
+pub fn mixed_rows(marks: &[Mark], ids: &[usize]) -> Vec<Disp> {
+    use std::collections::HashMap;
+    let dio: Vec<usize> = ids
+        .iter()
+        .copied()
+        .filter(|&i| marks[i].is_diode())
+        .collect();
+    let pairs = pair_diode(marks, &dio);
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    for (k, p) in pairs.iter().enumerate() {
+        for i in [p.ind, p.dir].into_iter().flatten() {
+            at.insert(i, k);
+        }
+    }
+    let mut done = vec![false; pairs.len()];
+    let mut out = Vec::with_capacity(ids.len());
+    for &i in ids {
+        if marks[i].is_diode() {
+            if let Some(&k) = at.get(&i) {
+                if !done[k] {
+                    done[k] = true;
+                    out.push(Disp::Pair(pairs[k].clone()));
+                }
+            }
+        } else {
+            out.push(Disp::One(i));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mixed_rows_pairs_many_quickly() {
+        let mk = |line: &str, direct: bool, mode: &str| Mark {
+            mode: mode.into(),
+            value: 0.4,
+            line: line.into(),
+            diode_type: if direct {
+                "Direct".into()
+            } else {
+                "Indirect".into()
+            },
+            wo: "W".into(),
+            ..Default::default()
+        };
+        let mut marks = Vec::new();
+        for n in 0..20_000 {
+            marks.push(mk(&format!("L{}", n / 2), n % 2 == 1, "Diode"));
+            if n % 10 == 0 {
+                marks.push(mk("V", false, "VDC"));
+            }
+        }
+        let ids: Vec<usize> = (0..marks.len()).collect();
+        let t = std::time::Instant::now();
+        let rows = mixed_rows(&marks, &ids);
+        assert!(t.elapsed().as_millis() < 500);
+        let pairs = rows
+            .iter()
+            .filter(|r| matches!(r, Disp::Pair(p) if p.ind.is_some() && p.dir.is_some()))
+            .count();
+        assert_eq!(pairs, 10_000);
+        assert_eq!(rows.len(), 10_000 + 2_000);
+    }
+
     use super::*;
     use crate::app::job::{Recorder, Row};
 

@@ -902,6 +902,87 @@ mod tests {
     }
 
     #[test]
+    fn report_all_languages_and_odd_text() {
+        let dir = std::env::temp_dir().join(format!("rm_report_lang_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wo = "BMP-WO-000042";
+        let dev = "Teléfono \"Ñandú\", 5G / A-12";
+        let today = chrono::Local::now().date_naive();
+        let path = dir.join(job::csv_name(wo, dev, today));
+        let mut rec = job::Recorder::default();
+        for (kind, line, note, v) in [
+            ("auto", "", "", 3.3),
+            (
+                "mark",
+                "PP_VDD, MAIN",
+                "has \"quotes\", commas\nand a new line",
+                0.012,
+            ),
+            ("mark", "Línea ñ", "", f64::NAN),
+        ] {
+            let row = job::Row {
+                kind,
+                mode: "Diode".into(),
+                value: v,
+                unit: "V".into(),
+                shown: format!("{v} V"),
+                line: line.into(),
+                note: note.into(),
+                diode_type: "Direct".into(),
+                wo: wo.into(),
+                device: dev.into(),
+            };
+            rec.write(&path, &row).unwrap();
+        }
+        rec.close();
+        let marks = super::super::history::read_marks(&path);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].line, "PP_VDD, MAIN");
+        assert_eq!(marks[0].note, "has \"quotes\", commas\nand a new line");
+        assert_eq!(marks[0].device, dev);
+        assert!(marks[1].is_ol());
+        for lang in ["en", "es", "en+es"] {
+            let p = make_job_report(&ReportInput {
+                folder: &dir,
+                wo,
+                device: dev,
+                lang,
+                shop: "Shop",
+            })
+            .unwrap();
+            assert!(p.exists(), "{lang}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recorder_falls_back_when_file_is_locked() {
+        let dir = std::env::temp_dir().join(format!("rm_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("BMP-WO-000001_X_2026-11-28.csv");
+        // a folder with the file's name can't be opened as a file
+        std::fs::create_dir_all(&path).unwrap();
+        let mut rec = job::Recorder::default();
+        let row = job::Row {
+            kind: "auto",
+            mode: "VDC".into(),
+            value: 1.0,
+            ..Default::default()
+        };
+        rec.write(&path, &row).unwrap();
+        rec.close();
+        let alt = dir.join("BMP-WO-000001_X_2026-11-28_part2.csv");
+        assert!(std::fs::read_to_string(&alt).unwrap().lines().count() == 2);
+        assert_eq!(
+            job::wo_from_name("BMP-WO-000001_X_2026-11-28_part2.csv").as_deref(),
+            Some("BMP-WO-000001")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn verdicts() {
         let tr = Tr("en");
         let mut m = Mark {

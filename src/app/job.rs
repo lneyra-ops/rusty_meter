@@ -333,6 +333,29 @@ impl Recorder {
     }
 
     pub fn write(&mut self, path: &Path, row: &Row) -> io::Result<()> {
+        let res = self.write_to(path, row);
+        if res.is_ok() {
+            return res;
+        }
+        // The file can't be written (e.g. opened in Excel, which locks it):
+        // keep recording into a second file for the same job and day.
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let alt = path.with_file_name(format!("{stem}_part2.csv"));
+        let first_err = self.last_error.clone();
+        match self.write_to(&alt, row) {
+            Ok(()) => {
+                self.last_error =
+                    first_err.map(|e| format!("{e} – saving to {stem}_part2.csv meanwhile"));
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_to(&mut self, path: &Path, row: &Row) -> io::Result<()> {
         let res: io::Result<()> = (|| {
             self.ensure(path)?;
             let f = self.file.as_mut().expect("file open after ensure");

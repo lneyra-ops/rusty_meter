@@ -8,7 +8,7 @@ use egui::{
 };
 
 use super::dib_graph::GraphState;
-use super::history::{self, Mark, Pair};
+use super::history::{self, Mark};
 use super::job::{self, JobInfo};
 use crate::multimeter::{GenScpi, MeterMode};
 
@@ -969,38 +969,14 @@ impl super::MyApp {
         let row_h = ((avail_h - header_h) / rows_per_page as f32).clamp(34.0, 64.0);
 
         // build display rows
-        enum DRow {
-            One(usize),
-            Pair(Pair),
-        }
-        let drows: Vec<DRow> = if diode_table || self.dib.hist_all {
-            let mut out: Vec<DRow> = Vec::new();
-            if diode_table {
-                for p in history::pair_diode(&self.dib.marks, &rows) {
-                    out.push(DRow::Pair(p));
-                }
-            } else {
-                let dio: Vec<usize> = rows
-                    .iter()
-                    .copied()
-                    .filter(|&i| self.dib.marks[i].is_diode())
-                    .collect();
-                let mut pairs = history::pair_diode(&self.dib.marks, &dio);
-                for &i in &rows {
-                    if self.dib.marks[i].is_diode() {
-                        if let Some(pos) = pairs
-                            .iter()
-                            .position(|p| p.ind == Some(i) || p.dir == Some(i))
-                        {
-                            let p = pairs.remove(pos);
-                            out.push(DRow::Pair(p));
-                        }
-                    } else {
-                        out.push(DRow::One(i));
-                    }
-                }
-            }
-            out
+        type DRow = history::Disp;
+        let drows: Vec<DRow> = if diode_table {
+            history::pair_diode(&self.dib.marks, &rows)
+                .into_iter()
+                .map(DRow::Pair)
+                .collect()
+        } else if self.dib.hist_all {
+            history::mixed_rows(&self.dib.marks, &rows)
         } else {
             rows.iter().map(|&i| DRow::One(i)).collect()
         };
@@ -1682,12 +1658,12 @@ impl super::MyApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let p = self.job_csv_path();
-                ui.label(
-                    RichText::new(format!("Saving to {}", p.display()))
-                        .small()
-                        .color(Color32::from_gray(110)),
-                );
+                let txt = if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
+                    "Pick or add a tool to start recording".to_owned()
+                } else {
+                    format!("Saving to {}", self.job_csv_path().display())
+                };
+                ui.label(RichText::new(txt).small().color(Color32::from_gray(110)));
             });
         });
         ui.add_space(4.0);
@@ -1876,6 +1852,8 @@ impl super::MyApp {
                                     let _ = std::fs::create_dir_all(self.job.folder_path());
                                     self.dib_write_marker();
                                     self.dib.recent_at = -100.0;
+                                    self.dib.cal.loaded = false;
+                                    self.dib.cal.selected = None;
                                     self.dib_reload_marks();
                                 }
                             }
@@ -2172,31 +2150,9 @@ impl super::MyApp {
         let diode = mode == "Diode";
         let all = mode.is_empty();
         // rows: diode paired when diode readings can appear
-        enum R {
-            One(usize),
-            Pair(Pair),
-        }
+        type R = history::Disp;
         let rows: Vec<R> = if diode || all {
-            let dio: Vec<usize> = ids
-                .iter()
-                .copied()
-                .filter(|&i| self.dib.marks[i].is_diode())
-                .collect();
-            let mut pairs = history::pair_diode(&self.dib.marks, &dio);
-            let mut out = Vec::new();
-            for &i in &ids {
-                if self.dib.marks[i].is_diode() {
-                    if let Some(pos) = pairs
-                        .iter()
-                        .position(|p| p.ind == Some(i) || p.dir == Some(i))
-                    {
-                        out.push(R::Pair(pairs.remove(pos)));
-                    }
-                } else {
-                    out.push(R::One(i));
-                }
-            }
-            out
+            history::mixed_rows(&self.dib.marks, &ids)
         } else {
             ids.iter().map(|&i| R::One(i)).collect()
         };
