@@ -45,6 +45,8 @@ chrono = { version = "0.4.45", features = [
 ] } # For timestamp handling with serde
 rfd = "0.17.2" # For file dialogs
 ron = "0.12.2"
+calamine = { version = "0.38.0", features = ["dates"] }
+global-hotkey = "0.10.0"
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

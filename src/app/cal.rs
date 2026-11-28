@@ -232,14 +232,14 @@ impl super::MyApp {
         }
     }
 
-    /// CSV file while in Temp: CAL_<tool>_<date>.csv
+    /// Recording file while in Temp: CAL_<tool>_<date>.xlsx
     pub(super) fn cal_csv_path(&self) -> PathBuf {
         let name = self
             .cal_tool()
             .map(|t| job::file_part(&t.name))
             .unwrap_or_else(|| "no-tool".into());
         self.job.folder_path().join(format!(
-            "CAL_{name}_{}.csv",
+            "CAL_{name}_{}.xlsx",
             chrono::Local::now().format("%Y-%m-%d")
         ))
     }

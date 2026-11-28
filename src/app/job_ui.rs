@@ -102,6 +102,8 @@ impl super::MyApp {
 
     /// Called every frame: one automatic row per interval while recording.
     pub(super) fn job_record_tick(&mut self, now: f64) {
+        // finish / start background saves even when no new rows come in
+        self.job_ui.recorder.tick();
         let live = self.connection_state == super::ConnectionState::Connected;
         if !self.job.rec_on || !live || !self.curr_meas.is_finite() || self.scpi_is_psu {
             return;
@@ -536,6 +538,12 @@ impl super::MyApp {
                             RichText::new(format!("⚠ Can't write the file: {err}"))
                                 .small()
                                 .color(RED),
+                        );
+                    } else if !self.job.rec_on {
+                        ui.label(
+                            RichText::new("not recording – click STOPPED to start")
+                                .small()
+                                .color(DIM),
                         );
                     } else if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
                         ui.label(RichText::new("pick a tool to start").small().color(DIM));

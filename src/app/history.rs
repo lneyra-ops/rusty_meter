@@ -7,7 +7,7 @@ use chrono::NaiveDateTime;
 
 use super::job;
 
-pub const TS_FMT: &str = "%Y-%m-%d %H:%M:%S%.3f";
+pub use super::store::TS_FMT;
 
 #[derive(Clone, Debug, Default)]
 pub struct Mark {
@@ -98,60 +98,40 @@ fn read_marks_cached(path: &Path) -> Vec<Mark> {
 }
 
 pub fn read_marks(path: &Path) -> Vec<Mark> {
-    let mut out = Vec::new();
-    let Ok(mut rdr) = csv::ReaderBuilder::new().flexible(true).from_path(path) else {
-        return out;
-    };
-    for rec in rdr.records().flatten() {
-        if rec.get(1) != Some("mark") {
-            continue;
-        }
-        let g = |i: usize| rec.get(i).unwrap_or("").to_owned();
-        let ts_raw = g(0);
-        out.push(Mark {
-            ts: NaiveDateTime::parse_from_str(&ts_raw, TS_FMT).ok(),
-            ts_raw,
-            mode: g(2),
-            value: g(3).parse().unwrap_or(f64::NAN),
-            unit: g(4),
-            shown: g(5),
-            line: g(6),
-            note: g(7),
-            diode_type: g(8),
-            wo: g(9),
-            device: g(10),
+    super::store::read_file(path)
+        .into_iter()
+        .filter(|r| r.kind == "mark")
+        .map(|r| Mark {
+            ts: r.ts,
+            ts_raw: r.ts_raw,
+            mode: r.mode,
+            value: r.value,
+            unit: r.unit,
+            shown: r.shown,
+            line: r.line,
+            note: r.note,
+            diode_type: r.diode_type,
+            wo: r.wo,
+            device: r.device,
             file: path.to_path_buf(),
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 /// Change the line name of the rows with these timestamps in `file`.
 /// Writes a new copy next to it, then swaps it in.
 pub fn rename_line(file: &Path, ts_list: &[String], new_line: &str) -> std::io::Result<usize> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .flexible(true)
-        .has_headers(false)
-        .from_path(file)?;
-    let tmp = file.with_extension("csv.tmp");
+    let mut rows = super::store::read_file(file);
     let mut changed = 0;
-    {
-        let mut wtr = csv::WriterBuilder::new().flexible(true).from_path(&tmp)?;
-        for rec in rdr.records() {
-            let rec = rec?;
-            let mut fields: Vec<String> = rec.iter().map(|f| f.to_owned()).collect();
-            if fields.len() > 6
-                && fields.get(1).map(|k| k == "mark").unwrap_or(false)
-                && ts_list.iter().any(|t| t == &fields[0])
-            {
-                fields[6] = new_line.to_owned();
-                changed += 1;
-            }
-            wtr.write_record(&fields)?;
+    for r in rows.iter_mut() {
+        if r.kind == "mark" && ts_list.iter().any(|t| t == &r.ts_raw) {
+            r.line = new_line.to_owned();
+            changed += 1;
         }
-        wtr.flush()?;
     }
-    std::fs::rename(&tmp, file)?;
+    if changed > 0 {
+        super::store::write_file(file, &rows)?;
+    }
     Ok(changed)
 }
 
@@ -333,7 +313,7 @@ mod tests {
     #[test]
     fn loads_and_renames_marks() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("BMP-WO-007307_iPhone_2026-11-28.csv");
+        let path = dir.path().join("BMP-WO-007307_iPhone_2026-11-28.xlsx");
         let mut rec = Recorder::default();
         let base = Row {
             kind: "auto",
@@ -375,7 +355,6 @@ mod tests {
         assert_eq!(again[0].line, "PP_VDD_MAIN");
         assert_eq!(again[1].note, "a, b");
         // auto rows are kept
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.lines().count(), 4);
+        assert_eq!(super::super::store::read_file(&path).len(), 3);
     }
 }

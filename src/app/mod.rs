@@ -32,6 +32,7 @@ mod graph;
 #[cfg(not(target_arch = "wasm32"))]
 mod hid;
 pub mod history;
+mod hotkeys;
 pub mod job;
 mod job_ui;
 mod macros;
@@ -41,6 +42,7 @@ mod recording;
 mod report;
 mod serial;
 mod settings;
+pub mod store;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod victor_86bcd_capture_ui;

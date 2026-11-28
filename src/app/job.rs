@@ -1,11 +1,12 @@
 //! Jobs (work order + device) and always-on, crash-safe recording.
 //!
-//! Every reading is written to `<folder>/<WO>_<device>_<date>.csv` as soon as
-//! it is taken: one automatic row per interval plus marked rows. Each row is
-//! written and flushed on its own, so a crash loses at most the row in flight.
+//! Readings go to `<folder>/<WO>_<device>_<date>.xlsx`: one automatic row per
+//! interval plus marked rows. Marked rows are saved at once, automatic rows
+//! at least every 5 s; the file is always replaced whole (never half-written).
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
+
+use super::store::Rec;
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local, NaiveDate};
@@ -13,8 +14,6 @@ use serde::{Deserialize, Serialize};
 
 pub const WO_PREFIX: &str = "BMP-WO-";
 pub const WO_DIGITS: usize = 6;
-pub const CSV_HEADER: &str =
-    "timestamp,kind,mode,value,unit,shown,line,note,diode_type,work_order,device\n";
 
 /// Persistent job settings and the job that is open now.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -59,6 +58,9 @@ pub struct JobSettings {
     pub rec_on_start: bool,
     /// Full window size to come back to after the mini window.
     pub full_size: Option<(f32, f32)>,
+    /// Global hotkeys on, and (action, keys) pairs.
+    pub hotkeys_on: bool,
+    pub hotkeys: Vec<(String, String)>,
 }
 
 impl Default for JobSettings {
@@ -71,6 +73,8 @@ impl Default for JobSettings {
             rec_every_ms: 1000,
             rec_on_start: true,
             full_size: None,
+            hotkeys_on: true,
+            hotkeys: super::hotkeys::default_keys(),
             clean_exit: true,
             diode_direct: false,
             mini: false,
@@ -218,22 +222,27 @@ pub fn file_part(s: &str) -> String {
     out.trim_matches('-').chars().take(60).collect()
 }
 
-/// `<WO>_<device>_<date>.csv`, `<WO>_<date>.csv`, or `NO-WO_<date>.csv`.
+/// `<WO>_<device>_<date>.xlsx`, `<WO>_<date>.xlsx`, or `NO-WO_<date>.xlsx`.
 pub fn csv_name(wo: &str, device: &str, date: NaiveDate) -> String {
     let d = date.format("%Y-%m-%d");
     let wo = file_part(wo);
     let dev = file_part(device);
     match (wo.is_empty(), dev.is_empty()) {
-        (true, true) => format!("NO-WO_{d}.csv"),
-        (true, false) => format!("NO-WO_{dev}_{d}.csv"),
-        (false, true) => format!("{wo}_{d}.csv"),
-        (false, false) => format!("{wo}_{dev}_{d}.csv"),
+        (true, true) => format!("NO-WO_{d}.xlsx"),
+        (true, false) => format!("NO-WO_{dev}_{d}.xlsx"),
+        (false, true) => format!("{wo}_{d}.xlsx"),
+        (false, false) => format!("{wo}_{dev}_{d}.xlsx"),
     }
 }
 
 /// Work order key from a recording file name ("" for NO-WO files).
 pub fn wo_from_name(name: &str) -> Option<String> {
-    let stem = name.strip_suffix(".csv")?;
+    let stem = name
+        .strip_suffix(".xlsx")
+        .or_else(|| name.strip_suffix(".csv"))?;
+    if !super::store::is_recording_stem(stem) {
+        return None;
+    }
     let first = stem.split('_').next()?;
     if first == "NO-WO" {
         Some(String::new())
@@ -263,133 +272,193 @@ pub struct Row {
     pub device: String,
 }
 
-fn csv_field(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_owned()
-    }
-}
-
 impl Row {
-    pub fn to_csv(&self, ts: &chrono::DateTime<Local>) -> String {
-        let fields = [
-            ts.format("%Y-%m-%d %H:%M:%S%.3f").to_string(),
-            self.kind.to_owned(),
-            self.mode.clone(),
-            if self.value.is_finite() {
-                format!("{}", self.value)
-            } else {
-                String::new()
-            },
-            self.unit.clone(),
-            self.shown.clone(),
-            self.line.clone(),
-            self.note.clone(),
-            self.diode_type.clone(),
-            self.wo.clone(),
-            self.device.clone(),
-        ];
-        let mut line = fields
-            .iter()
-            .map(|f| csv_field(f))
-            .collect::<Vec<_>>()
-            .join(",");
-        line.push('\n');
-        line
+    /// The saved form of this row, stamped with `ts`.
+    pub fn to_rec(&self, ts: chrono::NaiveDateTime) -> super::store::Rec {
+        let mut r = super::store::Rec {
+            kind: self.kind.to_owned(),
+            mode: self.mode.clone(),
+            value: self.value,
+            unit: self.unit.clone(),
+            shown: self.shown.clone(),
+            line: self.line.clone(),
+            note: self.note.clone(),
+            diode_type: self.diode_type.clone(),
+            wo: self.wo.clone(),
+            device: self.device.clone(),
+            ..Default::default()
+        };
+        r.set_time(ts);
+        r
     }
 }
 
-/// Writes rows to the job's CSV file, one write + flush per row.
+/// Keeps the rows of today's recording file and saves it as .xlsx:
+/// marked readings at once, automatic rows at least every 5 seconds.
+/// Saving runs in the background; the file is always replaced whole.
 #[derive(Default)]
 pub struct Recorder {
     path: Option<PathBuf>,
-    file: Option<File>,
-    pub rows: u64,
-    pub marks: u64,
+    rows: Vec<Rec>,
+    /// Rows already in the main file on disk.
+    saved: usize,
+    /// Rows already in `<name>_part2` (used while the main file is locked).
+    saved_part2: usize,
+    dirty_at: Option<std::time::Instant>,
+    worker: Option<std::thread::JoinHandle<(io::Result<()>, usize)>>,
     pub last_error: Option<String>,
 }
 
+pub const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn part2_path(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "xlsx".into());
+    path.with_file_name(format!("{stem}_part2.{ext}"))
+}
+
 impl Recorder {
-    /// Open (append) `path`, writing the header when the file is new or empty.
+    /// Load `path` (and a leftover part2 file) when switching to it.
     pub fn ensure(&mut self, path: &Path) -> io::Result<()> {
-        if self.path.as_deref() == Some(path) && self.file.is_some() {
+        if self.path.as_deref() == Some(path) {
             return Ok(());
         }
-        self.file = None;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+        self.close();
+        let mut rows = if path.exists() {
+            super::store::read_file(path)
+        } else {
+            Vec::new()
+        };
+        self.saved = rows.len();
+        let p2 = part2_path(path);
+        if p2.exists() {
+            // left over from a time the main file was locked: merge it back
+            rows.extend(super::store::read_file(&p2));
+            rows.sort_by(|a, b| a.ts_raw.cmp(&b.ts_raw));
+            rows.dedup_by(|a, b| a.ts_raw == b.ts_raw && a.kind == b.kind);
+            let now = std::time::Instant::now();
+            self.dirty_at = Some(now.checked_sub(SAVE_EVERY).unwrap_or(now));
         }
-        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-        if f.metadata()?.len() == 0 {
-            f.write_all(CSV_HEADER.as_bytes())?;
-            f.flush()?;
-        }
-        self.rows = 0;
-        self.marks = 0;
+        self.saved_part2 = 0;
+        self.rows = rows;
         self.path = Some(path.to_path_buf());
-        self.file = Some(f);
         Ok(())
     }
 
     pub fn write(&mut self, path: &Path, row: &Row) -> io::Result<()> {
-        let res = self.write_to(path, row);
-        if res.is_ok() {
-            return res;
+        self.ensure(path)?;
+        self.rows.push(row.to_rec(Local::now().naive_local()));
+        if self.dirty_at.is_none() {
+            self.dirty_at = Some(std::time::Instant::now());
         }
-        // The file can't be written (e.g. opened in Excel, which locks it):
-        // keep recording into a second file for the same job and day.
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let alt = path.with_file_name(format!("{stem}_part2.csv"));
-        let first_err = self.last_error.clone();
-        match self.write_to(&alt, row) {
-            Ok(()) => {
-                self.last_error =
-                    first_err.map(|e| format!("{e} – saving to {stem}_part2.csv meanwhile"));
-                Ok(())
+        if row.kind == "mark" {
+            self.save(true);
+        } else {
+            self.tick();
+        }
+        match &self.last_error {
+            Some(e) if self.saved_part2 == 0 && self.saved < self.rows.len() => {
+                Err(io::Error::other(e.clone()))
             }
-            Err(e) => Err(e),
+            _ => Ok(()),
         }
     }
 
-    fn write_to(&mut self, path: &Path, row: &Row) -> io::Result<()> {
-        let res: io::Result<()> = (|| {
-            self.ensure(path)?;
-            let f = self.file.as_mut().expect("file open after ensure");
-            f.write_all(row.to_csv(&Local::now()).as_bytes())?;
-            f.flush()?;
-            if row.kind == "mark" {
-                // Marked readings also go to disk now, not only to the OS.
-                f.sync_data()?;
-            }
-            Ok(())
-        })();
-        match &res {
+    /// Call often: finishes a background save and starts the next one when due.
+    pub fn tick(&mut self) {
+        self.collect(false);
+        if self.dirty_at.is_some_and(|t| t.elapsed() >= SAVE_EVERY) {
+            self.save(false);
+        }
+    }
+
+    /// Result of a finished background save.
+    fn collect(&mut self, wait: bool) {
+        let done = self.worker.as_ref().is_some_and(|w| w.is_finished());
+        if !(done || (wait && self.worker.is_some())) {
+            return;
+        }
+        let Some(w) = self.worker.take() else { return };
+        let (res, n) = w
+            .join()
+            .unwrap_or((Err(io::Error::other("save thread stopped")), 0));
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        match res {
             Ok(()) => {
-                self.rows += 1;
-                if row.kind == "mark" {
-                    self.marks += 1;
-                }
+                self.saved = n;
                 self.last_error = None;
+                if self.saved_part2 > 0 {
+                    let _ = std::fs::remove_file(part2_path(&path));
+                    self.saved_part2 = 0;
+                }
             }
             Err(e) => {
-                self.file = None;
-                self.last_error = Some(e.to_string());
+                // Main file locked (e.g. open in Excel): put the rows it is
+                // missing in <name>_part2 so nothing is lost.
+                let extra = &self.rows[self.saved.min(self.rows.len())..];
+                let p2 = part2_path(&path);
+                let name = p2
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match super::store::write_file(&p2, extra) {
+                    Ok(()) => {
+                        self.saved_part2 = extra.len();
+                        self.last_error = Some(format!("{e} – saving to {name} meanwhile"));
+                    }
+                    Err(e2) => self.last_error = Some(format!("{e}; {e2}")),
+                }
             }
         }
-        res
+        if self.saved >= self.rows.len() {
+            self.dirty_at = None;
+        }
     }
 
-    pub fn close(&mut self) {
-        if let Some(f) = self.file.as_mut() {
-            let _ = f.flush();
-            let _ = f.sync_all();
+    /// Start saving the file. `now` = save even if a save is running (waits).
+    fn save(&mut self, now: bool) {
+        if self.worker.is_some() {
+            if !now {
+                return;
+            }
+            self.collect(true);
         }
-        self.file = None;
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self.saved >= self.rows.len() && self.dirty_at.is_none() {
+            return;
+        }
+        let rows = self.rows.clone();
+        let n = rows.len();
+        self.dirty_at = None;
+        let handle = std::thread::spawn(move || (super::store::write_file(&path, &rows), n));
+        self.worker = Some(handle);
+        if now {
+            self.collect(true);
+        }
+    }
+
+    /// Save everything now and forget the file (next write loads it again).
+    pub fn close(&mut self) {
+        self.collect(true);
+        if self.path.is_some() && self.saved < self.rows.len() {
+            self.save(true);
+        }
+        self.collect(true);
         self.path = None;
+        self.rows.clear();
+        self.saved = 0;
+        self.saved_part2 = 0;
+        self.dirty_at = None;
     }
 }
 
@@ -473,22 +542,15 @@ fn read_job_file_cached(path: &Path, meta: &std::fs::Metadata) -> (String, u64, 
 }
 
 fn read_job_file(path: &Path) -> (String, u64, u64) {
-    let Ok(mut rdr) = csv::ReaderBuilder::new().flexible(true).from_path(path) else {
-        return (String::new(), 0, 0);
-    };
-    let (mut device, mut n, mut m) = (String::new(), 0u64, 0u64);
-    for rec in rdr.records().flatten() {
-        n += 1;
-        if rec.get(1) == Some("mark") {
-            m += 1;
-        }
-        if let Some(d) = rec.get(10) {
-            if !d.is_empty() {
-                device = d.to_owned();
-            }
-        }
-    }
-    (device, n, m)
+    let rows = super::store::read_file(path);
+    let m = rows.iter().filter(|r| r.kind == "mark").count() as u64;
+    let device = rows
+        .iter()
+        .rev()
+        .find(|r| !r.device.is_empty())
+        .map(|r| r.device.clone())
+        .unwrap_or_default();
+    (device, rows.len() as u64, m)
 }
 
 /// Job search for Open job: number ("7270"), text, or device.
@@ -569,16 +631,16 @@ mod tests {
         let d = NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
         assert_eq!(
             csv_name("BMP-WO-007307", "iPhone 12 Pro", d),
-            "BMP-WO-007307_iPhone-12-Pro_2026-11-28.csv"
+            "BMP-WO-007307_iPhone-12-Pro_2026-11-28.xlsx"
         );
-        assert_eq!(csv_name("", "", d), "NO-WO_2026-11-28.csv");
+        assert_eq!(csv_name("", "", d), "NO-WO_2026-11-28.xlsx");
         assert_eq!(
             csv_name("BMP-WO-007307", "", d),
-            "BMP-WO-007307_2026-11-28.csv"
+            "BMP-WO-007307_2026-11-28.xlsx"
         );
         assert_eq!(
             csv_name("BMP-WO-007307", "Galaxy S23 / Ultra", d),
-            "BMP-WO-007307_Galaxy-S23-Ultra_2026-11-28.csv"
+            "BMP-WO-007307_Galaxy-S23-Ultra_2026-11-28.xlsx"
         );
         assert_eq!(
             wo_from_name("BMP-WO-007307_iPhone_2026-11-28.csv").as_deref(),
@@ -587,21 +649,11 @@ mod tests {
         assert_eq!(wo_from_name("NO-WO_2026-11-28.csv").as_deref(), Some(""));
         assert_eq!(wo_from_name("notes.csv"), None);
         assert_eq!(wo_from_name("History-export.csv"), None);
-    }
-
-    #[test]
-    fn csv_quotes_text() {
-        let r = Row {
-            kind: "mark",
-            line: "PP_VDD, main".into(),
-            note: "say \"hi\"".into(),
-            value: 0.452,
-            ..Default::default()
-        };
-        let s = r.to_csv(&Local::now());
-        assert!(s.contains("\"PP_VDD, main\""));
-        assert!(s.contains("\"say \"\"hi\"\"\""));
-        assert!(s.ends_with('\n'));
+        assert_eq!(wo_from_name("BMP-WO-007307_iPhone_report.xlsx"), None);
+        assert_eq!(
+            wo_from_name("BMP-WO-007307_iPhone_2026-11-28.xlsx").as_deref(),
+            Some("BMP-WO-007307")
+        );
     }
 
     #[test]
@@ -609,7 +661,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir
             .path()
-            .join("BMP-WO-007307_iPhone-12-Pro_2026-11-28.csv");
+            .join("BMP-WO-007307_iPhone-12-Pro_2026-11-28.xlsx");
         let mut rec = Recorder::default();
         let row = Row {
             kind: "auto",
@@ -630,12 +682,12 @@ mod tests {
             },
         )
         .unwrap();
-        // A second recorder (app restarted) appends without a second header.
+        rec.close();
+        // A second recorder (app restarted) adds to the same file.
         let mut rec2 = Recorder::default();
         rec2.write(&path, &row).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text.matches("timestamp,kind").count(), 1);
-        assert_eq!(text.lines().count(), 4);
+        rec2.close();
+        assert_eq!(super::super::store::read_file(&path).len(), 3);
         let jobs = scan_jobs(dir.path());
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].wo, "BMP-WO-007307");

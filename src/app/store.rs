@@ -1,0 +1,390 @@
+//! Recording files: read and write `.xlsx` (and still read old `.csv`).
+//!
+//! An `.xlsx` can't be appended to, so it is always written whole to a
+//! temporary file and then swapped in. A crash can never leave half a file:
+//! at worst the last few seconds of automatic rows are missing.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use chrono::{Datelike, NaiveDateTime, Timelike};
+use xlsxwriter::prelude::*;
+use xlsxwriter::worksheet::table::{TableColumn, TableOptions, TableStyleType};
+
+pub const TS_FMT: &str = "%Y-%m-%d %H:%M:%S%.3f";
+pub const SHEET: &str = "Readings";
+pub const HEADERS: [&str; 11] = [
+    "Time",
+    "Kind",
+    "Mode",
+    "Value",
+    "Unit",
+    "Shown",
+    "Line",
+    "Note",
+    "Diode",
+    "Work order",
+    "Device",
+];
+
+/// One saved reading.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rec {
+    pub ts: Option<NaiveDateTime>,
+    pub ts_raw: String,
+    pub kind: String,
+    pub mode: String,
+    pub value: f64,
+    pub unit: String,
+    pub shown: String,
+    pub line: String,
+    pub note: String,
+    pub diode_type: String,
+    pub wo: String,
+    pub device: String,
+}
+
+impl Rec {
+    pub fn set_time(&mut self, t: NaiveDateTime) {
+        self.ts = Some(t);
+        self.ts_raw = t.format(TS_FMT).to_string();
+    }
+}
+
+fn is_xlsx(p: &Path) -> bool {
+    p.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+}
+
+/// `stem` ends with `_YYYY-MM-DD` or `_YYYY-MM-DD_part2`.
+pub fn is_recording_stem(stem: &str) -> bool {
+    let s = stem.strip_suffix("_part2").unwrap_or(stem);
+    let Some(date) = s.rsplit('_').next() else {
+        return false;
+    };
+    s.contains('_') && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+}
+
+/// Read every row of a recording file (.xlsx or old .csv), in file order.
+pub fn read_file(path: &Path) -> Vec<Rec> {
+    if is_xlsx(path) {
+        read_xlsx(path)
+    } else {
+        read_csv(path)
+    }
+}
+
+fn read_csv(path: &Path) -> Vec<Rec> {
+    let mut out = Vec::new();
+    let Ok(mut rdr) = csv::ReaderBuilder::new().flexible(true).from_path(path) else {
+        return out;
+    };
+    for rec in rdr.records().flatten() {
+        let g = |i: usize| rec.get(i).unwrap_or("").to_owned();
+        let ts_raw = g(0);
+        out.push(Rec {
+            ts: NaiveDateTime::parse_from_str(&ts_raw, TS_FMT).ok(),
+            ts_raw,
+            kind: g(1),
+            mode: g(2),
+            value: g(3).parse().unwrap_or(f64::NAN),
+            unit: g(4),
+            shown: g(5),
+            line: g(6),
+            note: g(7),
+            diode_type: g(8),
+            wo: g(9),
+            device: g(10),
+        });
+    }
+    out
+}
+
+fn read_xlsx(path: &Path) -> Vec<Rec> {
+    use calamine::{Data, DataType, Reader, open_workbook_auto};
+    let mut out = Vec::new();
+    let Ok(mut wb) = open_workbook_auto(path) else {
+        return out;
+    };
+    let Ok(range) = wb.worksheet_range(SHEET) else {
+        return out;
+    };
+    let text = |c: Option<&Data>| -> String {
+        match c {
+            Some(Data::String(s)) => s.clone(),
+            Some(Data::Float(f)) => format!("{f}"),
+            Some(Data::Int(i)) => format!("{i}"),
+            Some(Data::Bool(b)) => format!("{b}"),
+            _ => String::new(),
+        }
+    };
+    for row in range.rows().skip(1) {
+        let ts = match row.first() {
+            Some(d @ Data::DateTime(_)) => d.as_datetime().map(round_ms),
+            Some(Data::String(s)) => NaiveDateTime::parse_from_str(s, TS_FMT).ok(),
+            _ => None,
+        };
+        let value = match row.get(3) {
+            Some(Data::Float(f)) => *f,
+            Some(Data::Int(i)) => *i as f64,
+            _ => f64::NAN,
+        };
+        out.push(Rec {
+            ts,
+            ts_raw: ts.map(|t| t.format(TS_FMT).to_string()).unwrap_or_default(),
+            kind: text(row.get(1)),
+            mode: text(row.get(2)),
+            value,
+            unit: text(row.get(4)),
+            shown: text(row.get(5)),
+            line: text(row.get(6)),
+            note: text(row.get(7)),
+            diode_type: text(row.get(8)),
+            wo: text(row.get(9)),
+            device: text(row.get(10)),
+        });
+    }
+    out
+}
+
+/// Excel stores times as day fractions; round back to whole milliseconds.
+fn round_ms(t: NaiveDateTime) -> NaiveDateTime {
+    let ms = (t.and_utc().timestamp_nanos_opt().unwrap_or(0) as f64 / 1e6).round() as i64;
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|d| d.naive_utc())
+        .unwrap_or(t)
+}
+
+/// Write `rows` to `path` (whole file, swapped in at the end).
+pub fn write_file(path: &Path, rows: &[Rec]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = tmp_path(path);
+    let res = if is_xlsx(path) {
+        write_xlsx(&tmp, rows)
+    } else {
+        write_csv(&tmp, rows)
+    };
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn tmp_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(".~{name}.tmp"))
+}
+
+fn io_err(e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+fn write_csv(path: &Path, rows: &[Rec]) -> io::Result<()> {
+    let mut w = csv::Writer::from_path(path).map_err(io_err)?;
+    w.write_record([
+        "timestamp",
+        "kind",
+        "mode",
+        "value",
+        "unit",
+        "shown",
+        "line",
+        "note",
+        "diode_type",
+        "work_order",
+        "device",
+    ])
+    .map_err(io_err)?;
+    for r in rows {
+        let v = if r.value.is_finite() {
+            format!("{}", r.value)
+        } else {
+            String::new()
+        };
+        w.write_record([
+            &r.ts_raw,
+            &r.kind,
+            &r.mode,
+            &v,
+            &r.unit,
+            &r.shown,
+            &r.line,
+            &r.note,
+            &r.diode_type,
+            &r.wo,
+            &r.device,
+        ])
+        .map_err(io_err)?;
+    }
+    w.flush()
+}
+
+fn write_xlsx(path: &Path, rows: &[Rec]) -> io::Result<()> {
+    let wb = Workbook::new(&path.to_string_lossy()).map_err(io_err)?;
+    {
+        let mut ws = wb.add_worksheet(Some(SHEET)).map_err(io_err)?;
+        let mut date_f = Format::new();
+        date_f.set_num_format("yyyy-mm-dd hh:mm:ss.000");
+        let mut num_f = Format::new();
+        num_f.set_num_format("0.000000");
+        ws.set_column(0, 0, 23.0, None).map_err(io_err)?;
+        ws.set_column(5, 8, 16.0, None).map_err(io_err)?;
+        ws.set_column(9, 10, 20.0, None).map_err(io_err)?;
+        for (i, r) in rows.iter().enumerate() {
+            let row = 1 + i as u32;
+            match r.ts {
+                Some(t) => {
+                    let dt = DateTime::new(
+                        t.year() as i16,
+                        t.month() as i8,
+                        t.day() as i8,
+                        t.hour() as i8,
+                        t.minute() as i8,
+                        t.second() as f64 + t.nanosecond() as f64 / 1e9,
+                    );
+                    ws.write_datetime(row, 0, &dt, Some(&date_f))
+                        .map_err(io_err)?;
+                }
+                None => ws.write_string(row, 0, &r.ts_raw, None).map_err(io_err)?,
+            }
+            ws.write_string(row, 1, &r.kind, None).map_err(io_err)?;
+            ws.write_string(row, 2, &r.mode, None).map_err(io_err)?;
+            if r.value.is_finite() {
+                ws.write_number(row, 3, r.value, Some(&num_f))
+                    .map_err(io_err)?;
+            }
+            for (c, s) in [
+                (4u16, &r.unit),
+                (5, &r.shown),
+                (6, &r.line),
+                (7, &r.note),
+                (8, &r.diode_type),
+                (9, &r.wo),
+                (10, &r.device),
+            ] {
+                if !s.is_empty() {
+                    ws.write_string(row, c, s, None).map_err(io_err)?;
+                }
+            }
+        }
+        let cols: Vec<TableColumn> = HEADERS
+            .iter()
+            .map(|h| TableColumn {
+                header: Some(h.to_string()),
+                ..Default::default()
+            })
+            .collect();
+        ws.add_table(
+            0,
+            0,
+            rows.len().max(1) as u32,
+            (HEADERS.len() - 1) as u16,
+            Some(TableOptions {
+                columns: Some(cols),
+                style_type: TableStyleType::Light,
+                style_type_number: 9,
+                ..Default::default()
+            }),
+        )
+        .map_err(io_err)?;
+        ws.freeze_panes(1, 0);
+    }
+    wb.close().map_err(io_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xlsx_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("BMP-WO-000001_X_2026-11-28.xlsx");
+        let t = NaiveDateTime::parse_from_str("2026-11-28 16:04:53.123", TS_FMT).unwrap();
+        let mut a = Rec {
+            kind: "mark".into(),
+            mode: "Diode".into(),
+            value: 0.452,
+            unit: "V".into(),
+            shown: "0.452 V".into(),
+            line: "PP_VDD, \"MAIN\"".into(),
+            note: "línea ñ\nsecond line".into(),
+            diode_type: "Direct".into(),
+            wo: "BMP-WO-000001".into(),
+            device: "Teléfono".into(),
+            ..Default::default()
+        };
+        a.set_time(t);
+        let mut b = a.clone();
+        b.kind = "auto".into();
+        b.value = f64::NAN;
+        b.line.clear();
+        b.note.clear();
+        b.set_time(t + chrono::Duration::milliseconds(1001));
+        write_file(&p, &[a.clone(), b.clone()]).unwrap();
+        let back = read_file(&p);
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0], a);
+        assert_eq!(back[1].ts_raw, b.ts_raw);
+        assert!(back[1].value.is_nan());
+        assert!(
+            !dir.path()
+                .join(".~BMP-WO-000001_X_2026-11-28.xlsx.tmp")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn recording_names() {
+        assert!(is_recording_stem("BMP-WO-1_X_2026-11-28"));
+        assert!(is_recording_stem("NO-WO_2026-11-28"));
+        assert!(is_recording_stem("BMP-WO-1_2026-11-28_part2"));
+        assert!(!is_recording_stem("BMP-WO-1_X_report"));
+        assert!(!is_recording_stem("RustyMeter-log"));
+        assert!(!is_recording_stem("History-export_2026-11-28_160629"));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_day_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("BMP-WO-000001_X_2026-11-28.xlsx");
+        let t0 = NaiveDateTime::parse_from_str("2026-11-28 08:00:00.000", TS_FMT).unwrap();
+        let rows: Vec<Rec> = (0..28_800)
+            .map(|i| {
+                let mut r = Rec {
+                    kind: "auto".into(),
+                    mode: "VDC".into(),
+                    value: 1.234567,
+                    unit: "V".into(),
+                    shown: "1.23457 V".into(),
+                    wo: "BMP-WO-000001".into(),
+                    device: "iPhone 12".into(),
+                    ..Default::default()
+                };
+                r.set_time(t0 + chrono::Duration::seconds(i));
+                r
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        write_file(&p, &rows).unwrap();
+        let w = t.elapsed();
+        let t = std::time::Instant::now();
+        let back = read_file(&p);
+        eprintln!(
+            "write {:?} read {:?} size {} rows {}",
+            w,
+            t.elapsed(),
+            std::fs::metadata(&p).unwrap().len(),
+            back.len()
+        );
+    }
+}

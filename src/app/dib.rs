@@ -121,6 +121,7 @@ pub struct DibUi {
     pub resume_prompt: bool,
     pub resume_info: Option<(usize, String)>,
     pub mode_changed_at: f64,
+    pub hk_problems: Vec<(String, String)>,
     pub applied_view: Option<(bool, bool, bool)>,
     pub png_rect: Option<egui::Rect>,
     pub toast: Option<(String, f64)>,
@@ -155,6 +156,7 @@ impl Default for DibUi {
             resume_prompt: false,
             resume_info: None,
             mode_changed_at: -100.0,
+            hk_problems: Vec::new(),
             applied_view: None,
             png_rect: None,
             toast: None,
@@ -172,7 +174,7 @@ impl super::MyApp {
         self.dib.toast = Some((msg.into(), now + 3.0));
     }
 
-    /// Once per start: dark theme, crash prompt, CSV clean-up, window view.
+    /// Once per start: dark theme, crash prompt, old-recording clean-up, window view.
     pub(super) fn dib_init(&mut self, ctx: &egui::Context) {
         if self.dib.init_done {
             return;
@@ -254,7 +256,7 @@ impl super::MyApp {
         };
         for e in dir.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".csv") || job::wo_from_name(&name).is_none() {
+            if job::wo_from_name(&name).is_none() {
                 continue;
             }
             if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
@@ -1638,6 +1640,36 @@ impl super::MyApp {
         }
     }
 
+    /// Global hotkeys: keep them registered and run the ones pressed.
+    fn dib_hotkeys(&mut self, ctx: &egui::Context, now: f64) {
+        if let Some(p) = super::hotkeys::sync(ctx, self.job.hotkeys_on, &self.job.hotkeys) {
+            self.dib.hk_problems = p;
+        }
+        for action in super::hotkeys::take_pressed() {
+            if let Some(m) = super::hotkeys::mode_for(&action) {
+                if !self.is_read_only() && self.metermode != m {
+                    self.set_mode(m);
+                }
+            } else if action == "reset" {
+                self.dib.trace.clear();
+                self.dib.graph.live = true;
+                self.dib.graph.measure = None;
+                self.dib_toast("Graph reset", now);
+            } else if action == "rec" {
+                self.job.rec_on = !self.job.rec_on;
+                self.job_ui.rec_since = None;
+                self.dib_toast(
+                    if self.job.rec_on {
+                        "Recording"
+                    } else {
+                        "Recording stopped"
+                    },
+                    now,
+                );
+            }
+        }
+    }
+
     /// Bottom bar: Settings, version, file.
     fn dib_footer(&mut self, ui: &mut egui::Ui, now: f64) {
         ui.add_space(6.0);
@@ -1691,6 +1723,7 @@ impl super::MyApp {
             self.dib.settings_open = !self.dib.settings_open;
         }
         self.dib_handle_screenshot(&ctx, now);
+        self.dib_hotkeys(&ctx, now);
         let mini = self.job.mini;
 
         egui::Panel::top("job_header").show(ui, |ui| {
@@ -1771,18 +1804,9 @@ impl super::MyApp {
             .dib
             .resume_info
             .get_or_insert_with(|| {
-                std::fs::read_to_string(&path)
-                    .map(|t| {
-                        let n = t.lines().count().saturating_sub(1);
-                        let last = t
-                            .lines()
-                            .last()
-                            .and_then(|l| l.split(',').next())
-                            .unwrap_or("")
-                            .to_owned();
-                        (n, last)
-                    })
-                    .unwrap_or((0, String::new()))
+                let rows = super::store::read_file(&path);
+                let last = rows.last().map(|r| r.ts_raw.clone()).unwrap_or_default();
+                (rows.len(), last)
             })
             .clone();
         egui::Modal::new(egui::Id::new("resume_prompt")).show(ctx, |ui| {
@@ -1866,9 +1890,9 @@ impl super::MyApp {
                             }
                         });
                     });
-                    ui.label(RichText::new("File name: <work order>_<device>_<date>.csv").small().color(DIM));
+                    ui.label(RichText::new("File name: <work order>_<device>_<date>.xlsx").small().color(DIM));
                     let keep = &mut self.job.keep_csv_days;
-                    row(ui, "Keep CSV files", &mut |ui| {
+                    row(ui, "Keep recordings", &mut |ui| {
                         egui::ComboBox::from_id_salt("keep_csv").selected_text(match *keep { 0 => "Forever", 365 => "1 year", _ => "90 days" }).show_ui(ui, |ui| {
                             ui.selectable_value(keep, 0, "Forever");
                             ui.selectable_value(keep, 365, "1 year");
@@ -1956,15 +1980,39 @@ impl super::MyApp {
                             }
                         });
                     });
-                    sec(ui, "Hotkeys (AutoHotkey script)");
-                    for (a, b) in [("VDC / Ohm / Cont / Diode", "Ctrl+Shift+Alt+V / O / C / D"), ("Reset graph", "Ctrl+Shift+Alt+R"), ("Start / stop recording", "Ctrl+Shift+Alt+S"), ("Settings", "Ctrl+,")] {
+                    sec(ui, "Hotkeys (work in any program)");
+                    ui.checkbox(&mut self.job.hotkeys_on, "Global hotkeys on");
+                    let n = self.job.hotkeys.len();
+                    for k in 0..n {
+                        let action = self.job.hotkeys[k].0.clone();
+                        let label = super::hotkeys::ACTIONS.iter().find(|a| a.0 == action).map(|a| a.1).unwrap_or("?");
+                        let id = egui::Id::new(("hk_edit", k));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(a).small());
+                            ui.label(RichText::new(label).small());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(b).monospace().small().color(YELLOW));
+                                let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| self.job.hotkeys[k].1.clone());
+                                let r = ui.add_enabled(self.job.hotkeys_on, egui::TextEdit::singleline(&mut text).desired_width(170.0).font(egui::TextStyle::Monospace));
+                                if r.has_focus() {
+                                    ui.data_mut(|d| d.insert_temp(id, text.clone()));
+                                }
+                                if r.lost_focus() {
+                                    self.job.hotkeys[k].1 = text.trim().to_owned();
+                                    ui.data_mut(|d| d.remove::<String>(id));
+                                }
                             });
                         });
+                        if let Some((_, p)) = self.dib.hk_problems.iter().find(|p| p.0 == action || p.0 == "all") {
+                            ui.label(RichText::new(format!("⚠ {p}")).small().color(RED));
+                        }
                     }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Settings window: Ctrl+, (inside RustyMeter)").small().color(DIM));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Reset keys").clicked() {
+                                self.job.hotkeys = super::hotkeys::default_keys();
+                            }
+                        });
+                    });
                     sec(ui, "Advanced");
                     #[cfg(not(target_arch = "wasm32"))]
                     {

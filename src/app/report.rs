@@ -3,12 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDateTime;
 use xlsxwriter::prelude::*;
 use xlsxwriter::worksheet::table::{TableColumn, TableOptions, TableStyleType};
 use xlsxwriter::worksheet::validation::{DataValidation, DataValidationType, InputMessageOptions};
 
-use super::history::{Mark, TS_FMT};
+use super::history::Mark;
 use super::job::{self, JobInfo};
 
 /// Text in the report language ("en", "es" or "en+es").
@@ -98,32 +97,26 @@ pub struct CsvRow {
 }
 
 pub fn read_rows(path: &Path) -> Vec<CsvRow> {
-    let mut out = Vec::new();
-    let Ok(mut rdr) = csv::ReaderBuilder::new().flexible(true).from_path(path) else {
-        return out;
-    };
-    for rec in rdr.records().flatten() {
-        let g = |i: usize| rec.get(i).unwrap_or("").to_owned();
-        let ts_raw = g(0);
-        out.push(CsvRow {
-            kind: g(1),
+    super::store::read_file(path)
+        .into_iter()
+        .map(|r| CsvRow {
+            kind: r.kind,
             mark: Mark {
-                ts: NaiveDateTime::parse_from_str(&ts_raw, TS_FMT).ok(),
-                ts_raw,
-                mode: g(2),
-                value: g(3).parse().unwrap_or(f64::NAN),
-                unit: g(4),
-                shown: g(5),
-                line: g(6),
-                note: g(7),
-                diode_type: g(8),
-                wo: g(9),
-                device: g(10),
+                ts: r.ts,
+                ts_raw: r.ts_raw,
+                mode: r.mode,
+                value: r.value,
+                unit: r.unit,
+                shown: r.shown,
+                line: r.line,
+                note: r.note,
+                diode_type: r.diode_type,
+                wo: r.wo,
+                device: r.device,
                 file: path.to_path_buf(),
             },
-        });
-    }
-    out
+        })
+        .collect()
 }
 
 /// All rows of one job (every day's file), oldest first.
@@ -138,7 +131,7 @@ pub fn job_rows(folder: &Path, wo: &str) -> Vec<CsvRow> {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            n.ends_with(".csv") && job::wo_from_name(&n).as_deref() == Some(wo)
+            job::wo_from_name(&n).as_deref() == Some(wo)
         })
         .collect();
     files.sort();
@@ -891,7 +884,7 @@ mod tests {
             &f,
             format!(
                 "{}\n2026-11-28 10:00:00.000,auto,VDC,3.8,VDC,3.80000 VDC,,,,BMP-WO-007307,iPhone 12\n2026-11-28 10:00:01.000,mark,Diode,0.452,V,0.452 V,PP_VDD_MAIN,,Indirect,BMP-WO-007307,iPhone 12\n2026-11-28 10:00:02.000,mark,Diode,0.01,V,0.010 V,PP_BATT,short found,Direct,BMP-WO-007307,iPhone 12\n",
-                job::CSV_HEADER.trim_end()
+                "timestamp,kind,mode,value,unit,shown,line,note,diode_type,work_order,device"
             ),
         )
         .unwrap();
@@ -969,7 +962,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rm_lock_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("BMP-WO-000001_X_2026-11-28.csv");
+        let path = dir.join("BMP-WO-000001_X_2026-11-28.xlsx");
         // a folder with the file's name can't be opened as a file
         std::fs::create_dir_all(&path).unwrap();
         let mut rec = job::Recorder::default();
@@ -981,10 +974,10 @@ mod tests {
         };
         rec.write(&path, &row).unwrap();
         rec.close();
-        let alt = dir.join("BMP-WO-000001_X_2026-11-28_part2.csv");
-        assert!(std::fs::read_to_string(&alt).unwrap().lines().count() == 2);
+        let alt = dir.join("BMP-WO-000001_X_2026-11-28_part2.xlsx");
+        assert_eq!(super::super::store::read_file(&alt).len(), 1);
         assert_eq!(
-            job::wo_from_name("BMP-WO-000001_X_2026-11-28_part2.csv").as_deref(),
+            job::wo_from_name("BMP-WO-000001_X_2026-11-28_part2.xlsx").as_deref(),
             Some("BMP-WO-000001")
         );
         let _ = std::fs::remove_dir_all(&dir);
