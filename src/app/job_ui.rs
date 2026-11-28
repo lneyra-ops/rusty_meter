@@ -666,8 +666,39 @@ impl super::MyApp {
         }
     }
     /// Make the Excel report for the open job. Returns the path on success.
-    pub(super) fn job_make_report(&mut self, _manual: bool) -> Option<std::path::PathBuf> {
-        None
+    pub(super) fn job_make_report(&mut self, manual: bool) -> Option<std::path::PathBuf> {
+        if self.job.wo.is_empty() {
+            return None;
+        }
+        self.job_ui.recorder.close();
+        let folder = self.job.folder_path();
+        let inp = super::report::ReportInput {
+            folder: &folder,
+            wo: &self.job.wo,
+            device: &self.job.device,
+            lang: &self.job.report_lang,
+            shop: &self.job.report_shop,
+        };
+        match super::report::make_job_report(&inp) {
+            Ok(p) => {
+                let _ = super::report::make_master_log(&folder);
+                if self.job.net_copy {
+                    let _ = super::report::net_copy(&p, &self.job.net_folder);
+                    let _ = super::report::net_copy(
+                        &folder.join("RustyMeter-log.xlsx"),
+                        &self.job.net_folder,
+                    );
+                }
+                Some(p)
+            }
+            Err(err) => {
+                if manual {
+                    self.job_ui.recorder.last_error = Some(format!("Excel report: {err}"));
+                }
+                log::warn!("report failed: {err}");
+                None
+            }
+        }
     }
 
     /// Mode label used in rows.
