@@ -123,6 +123,8 @@ pub struct DibUi {
     pub mode_changed_at: f64,
     /// When the window was last re-sized by the app (zoom waits for it to settle).
     pub sized_at: f64,
+    /// width of the mini window's Full/Pinned/Compact buttons last frame
+    pub mini_btns_w: f32,
     pub hk_problems: Vec<(String, String)>,
     pub applied_view: Option<(bool, bool, bool, i32)>,
     pub png_rect: Option<egui::Rect>,
@@ -159,6 +161,7 @@ impl Default for DibUi {
             resume_info: None,
             mode_changed_at: -100.0,
             sized_at: -100.0,
+            mini_btns_w: 210.0,
             hk_problems: Vec::new(),
             applied_view: None,
             png_rect: None,

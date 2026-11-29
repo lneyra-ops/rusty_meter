@@ -284,6 +284,8 @@ impl super::MyApp {
     pub(super) fn show_job_header(&mut self, ui: &mut egui::Ui) {
         let now = ui.ctx().input(|i| i.time);
         ui.add_space(6.0);
+        // mini: Full/Pinned/Compact sit on the title row (title shortens to fit)
+        let mut right_done = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 if self.job_ui.editing {
@@ -387,58 +389,101 @@ impl super::MyApp {
                         self.job.device.clone()
                     };
                     let mini = self.job.mini;
-                    let connected = self.connection_state == super::ConnectionState::Connected;
-                    let draw = |ui: &mut egui::Ui| {
+                    if mini {
+                        let connected = self.connection_state == super::ConnectionState::Connected;
+                        let dev_color = if self.job.device.is_empty() {
+                            DIM
+                        } else {
+                            Color32::from_gray(230)
+                        };
+                        let mut title_rect = egui::Rect::NOTHING;
                         ui.horizontal(|ui| {
+                            let avail = ui.available_width();
+                            let left_w = (avail - self.dib.mini_btns_w - 8.0).max(60.0);
+                            let left = ui.allocate_ui_with_layout(
+                                egui::vec2(left_w, 30.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.set_max_width(left_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&title).size(size).strong().color(color),
+                                        )
+                                        .selectable(false)
+                                        .truncate(),
+                                    );
+                                    let (r, _) = ui.allocate_exact_size(
+                                        egui::vec2(12.0, 12.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(
+                                        r.center(),
+                                        5.0,
+                                        if connected { GREEN } else { RED },
+                                    );
+                                },
+                            );
+                            title_rect = left.response.rect;
+                            let right = ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let x0 = ui.max_rect().right();
+                                    self.dib_header_right(ui, now);
+                                    x0 - ui.min_rect().left()
+                                },
+                            );
+                            self.dib.mini_btns_w = right.inner.max(60.0);
+                        });
+                        right_done = true;
+                        let d = ui.add(
+                            egui::Label::new(RichText::new(&dev).size(16.0).color(dev_color))
+                                .selectable(false)
+                                .truncate(),
+                        );
+                        title_rect = title_rect.union(d.rect);
+                        let resp = ui
+                            .interact(title_rect, ui.id().with("job_title"), egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Click to change the work order or device");
+                        if resp.clicked() && self.metermode != MeterMode::Temp {
+                            self.job_start_edit(false);
+                        }
+                    }
+                    if !mini {
+                        let row = ui.horizontal(|ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(title).size(size).strong().color(color),
+                                    RichText::new(&title).size(size).strong().color(color),
                                 )
                                 .selectable(false),
                             );
-                            if mini {
-                                let (r, _) = ui.allocate_exact_size(
-                                    egui::vec2(12.0, 12.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().circle_filled(
-                                    r.center(),
-                                    5.0,
-                                    if connected { GREEN } else { RED },
-                                );
-                            }
+                            ui.add(
+                                egui::Label::new(RichText::new(&dev).size(16.0).color(
+                                    if self.job.device.is_empty() {
+                                        DIM
+                                    } else {
+                                        Color32::from_gray(230)
+                                    },
+                                ))
+                                .selectable(false)
+                                .truncate(),
+                            );
                         });
-                        ui.add(
-                            egui::Label::new(RichText::new(dev).size(16.0).color(
-                                if self.job.device.is_empty() {
-                                    DIM
-                                } else {
-                                    Color32::from_gray(230)
-                                },
-                            ))
-                            .selectable(false)
-                            .truncate(),
-                        );
-                    };
-                    let row = if mini {
-                        ui.vertical(draw)
-                    } else {
-                        ui.horizontal(draw)
-                    };
-                    let resp = ui
-                        .interact(
-                            row.response.rect,
-                            ui.id().with("job_title"),
-                            egui::Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(if self.job.is_misc() {
-                            format!("{} · no work order – click to change", self.job.wo)
-                        } else {
-                            "Click to change the work order or device".to_owned()
-                        });
-                    if resp.clicked() && self.metermode != MeterMode::Temp {
-                        self.job_start_edit(false);
+                        let resp = ui
+                            .interact(
+                                row.response.rect,
+                                ui.id().with("job_title"),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(if self.job.is_misc() {
+                                format!("{} · no work order – click to change", self.job.wo)
+                            } else {
+                                "Click to change the work order or device".to_owned()
+                            });
+                        if resp.clicked() && self.metermode != MeterMode::Temp {
+                            self.job_start_edit(false);
+                        }
                     }
                 }
                 // REC line
@@ -562,6 +607,9 @@ impl super::MyApp {
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if right_done {
+                    return;
+                }
                 self.dib_header_right(ui, now);
                 if self.job.mini || self.metermode == MeterMode::Temp {
                     return;
