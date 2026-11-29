@@ -2050,6 +2050,35 @@ impl super::MyApp {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
                 open = false;
             }
+            // Credit, small and always visible at the bottom.
+            egui::Panel::bottom("rm_settings_credit").show(ctx, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Image::new(egui::include_image!("../../assets/railmeter-64.png"))
+                            .fit_to_exact_size(egui::vec2(20.0, 20.0)),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} v{} · {}",
+                            crate::profile::APP_NAME,
+                            super::VERSION,
+                            crate::profile::APP_BYLINE
+                        ))
+                        .size(12.0)
+                        .color(Color32::from_gray(200)),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let small = |t: &str| RichText::new(t).size(11.0).color(Color32::from_gray(140));
+                    ui.label(small("Based on "));
+                    ui.hyperlink_to(RichText::new("RustyMeter").size(11.0), "https://github.com/markusdd/rusty_meter");
+                    ui.label(small(" by Markus Krause (MIT) · thanks to TheHWCave · "));
+                    ui.hyperlink_to(RichText::new("support Markus").size(11.0), "https://ko-fi.com/R6R8DQO8C");
+                });
+                ui.add_space(6.0);
+            });
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Settings").size(18.0).strong());
