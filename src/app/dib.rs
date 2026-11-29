@@ -1828,10 +1828,19 @@ impl super::MyApp {
             {
                 self.dib.settings_open = !self.dib.settings_open;
             }
+            ui.add(
+                egui::Image::new(egui::include_image!("../../assets/railmeter-64.png"))
+                    .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+            );
             ui.label(
-                RichText::new(format!("RustyMeter v{} · Dibary build", super::VERSION))
-                    .small()
-                    .color(Color32::from_gray(110)),
+                RichText::new(format!(
+                    "{} v{} · {}",
+                    crate::profile::APP_NAME,
+                    super::VERSION,
+                    crate::profile::APP_BYLINE
+                ))
+                .small()
+                .color(Color32::from_gray(110)),
             );
             if let Some((msg, until)) = &self.dib.toast {
                 if now < *until {
@@ -1982,7 +1991,7 @@ impl super::MyApp {
             .clone();
         egui::Modal::new(egui::Id::new("resume_prompt")).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new("⚠ RustyMeter didn't close normally last time").color(Color32::from_rgb(0xff, 0xb3, 0x6b)));
+            ui.label(RichText::new("⚠ RailMeter didn't close normally last time").color(Color32::from_rgb(0xff, 0xb3, 0x6b)));
             let title = if job::is_misc_id(&wo) { format!("Continue misc job {wo}?") } else { format!("Continue {wo}?") };
             ui.label(RichText::new(title).size(18.0).strong().color(YELLOW));
             ui.label(format!("{}{} readings saved today{}", if dev.is_empty() { String::new() } else { format!("{dev} · ") }, rows, if last.is_empty() { String::new() } else { format!(" · last {}", &last[11.min(last.len())..16.min(last.len())]) }));
@@ -2013,7 +2022,7 @@ impl super::MyApp {
         if !self.dib.settings_open {
             return;
         }
-        // Its own window, centered on the screen RustyMeter is on.
+        // Its own window, centered on the screen RailMeter is on.
         let (outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
         let mon = monitor.unwrap_or(Vec2::new(1920.0, 1080.0));
         let size = Vec2::new(460.0, (mon.y - 140.0).clamp(360.0, 900.0));
@@ -2025,7 +2034,8 @@ impl super::MyApp {
             .unwrap_or(egui::Pos2::ZERO);
         let pos = origin + (mon - size) / 2.0;
         let mut builder = egui::ViewportBuilder::default()
-            .with_title("RustyMeter · Settings")
+            .with_title("RailMeter · Settings")
+            .with_icon(crate::app_icon())
             .with_inner_size(size)
             .with_min_inner_size([420.0, 300.0])
             .with_position(pos);
@@ -2103,7 +2113,7 @@ impl super::MyApp {
                     if self.job.net_copy {
                         ui.horizontal(|ui| {
                             ui.label("Network folder");
-                            ui.add(egui::TextEdit::singleline(&mut self.job.net_folder).hint_text(r"\\SERVER\RustyMeter").desired_width(220.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.job.net_folder).hint_text(r"\\SERVER\RailMeter").desired_width(220.0));
                         });
                         ui.label(RichText::new("Saves on this PC first (works offline), then copies when the folder is reachable.").small().color(DIM));
                     }
@@ -2206,7 +2216,7 @@ impl super::MyApp {
                         }
                     }
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Settings window: Ctrl+, (inside RustyMeter)").small().color(DIM));
+                        ui.label(RichText::new("Settings window: Ctrl+, (inside RailMeter)").small().color(DIM));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Reset keys").clicked() {
                                 self.job.hotkeys = super::hotkeys::default_keys();
@@ -2245,7 +2255,7 @@ impl super::MyApp {
         }
         let mut open = true;
         let screen = ctx.content_rect();
-        egui::Window::new("RustyMeter · History")
+        egui::Window::new("RailMeter · History")
             .open(&mut open)
             .collapsible(false)
             .default_size([screen.width().min(1180.0) - 40.0, screen.height() - 120.0])

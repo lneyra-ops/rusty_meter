@@ -31,16 +31,16 @@ jobs:
         shell: bash
         run: |
           mkdir out
-          cp target/release/rusty_meter.exe "out/RustyMeter-${{ steps.ver.outputs.v }}.exe"
+          cp target/release/rusty_meter.exe "out/RailMeter-${{ steps.ver.outputs.v }}.exe"
           (cd out && sha256sum *.exe > SHA256.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: RustyMeter-${{ steps.ver.outputs.v }}
+          name: RailMeter-${{ steps.ver.outputs.v }}
           path: out/*
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.v }}
-          name: RustyMeter Dibary build ${{ steps.ver.outputs.v }}
+          name: RailMeter build ${{ steps.ver.outputs.v }}
           prerelease: true
           files: out/*
-          body: Windows build from the dibary branch. Download RustyMeter-${{ steps.ver.outputs.v }}.exe and run it.
+          body: Windows build from the dibary branch. Download RailMeter-${{ steps.ver.outputs.v }}.exe and run it. RailMeter by Luiggy Neyra || Dibary Belmopan, based on RustyMeter by Markus Krause (MIT).

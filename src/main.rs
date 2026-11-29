@@ -69,26 +69,7 @@ fn main() {
     });
 }
 
-// Function to load the icon (supports both Windows and others)
+// The RailMeter icon (the .exe itself gets railmeter.ico from build.rs).
 fn load_icon() -> egui::viewport::IconData {
-    #[cfg(target_os = "windows")]
-    {
-        // Embed ICO for Windows
-        let ico_bytes = include_bytes!("../assets/chart-line-solid.ico");
-        let image = image::load_from_memory(ico_bytes)
-            .expect("Failed to load icon from memory")
-            .to_rgba8();
-        let (width, height) = image.dimensions();
-        egui::viewport::IconData {
-            rgba: image.into_raw(),
-            width,
-            height,
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        // Keep PNG for macOS/Linux
-        eframe::icon_data::from_png_bytes(&include_bytes!("../assets/chart-line-solid.png")[..])
-            .expect("Failed to load icon")
-    }
+    rusty_meter::app_icon()
 }

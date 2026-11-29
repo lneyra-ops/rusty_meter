@@ -15,12 +15,12 @@ impl super::MyApp {
                 used_ports.push(self.agent_port);
                 self.agent_port = profile::next_agent_port(&used_ports);
                 self.profile_notice = notice;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title("RustyMeter".to_owned()));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(profile::window_title("")));
             }
             StartupView::Profile { display } => {
                 self.profile_name = display.clone();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                    "RustyMeter — {display}"
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(profile::window_title(
+                    &display,
                 )));
             }
         }
@@ -218,7 +218,7 @@ impl super::MyApp {
 
     fn request_profile_switch(&mut self, name: String, ctx: &egui::Context) {
         if !profile::can_relaunch() {
-            self.profile_notice = Some("Could not find the RustyMeter program to restart.".into());
+            self.profile_notice = Some("Could not find the RailMeter program to restart.".into());
             return;
         }
         self.relaunch_profile = Some(name);

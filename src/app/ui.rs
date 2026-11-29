@@ -1139,7 +1139,7 @@ impl super::MyApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             if is_web {
-                ui.heading("RustyMeter");
+                ui.heading("RailMeter");
             }
 
             self.show_connection_block(ui, &mut connect_now, false);

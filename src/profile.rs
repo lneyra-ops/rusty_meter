@@ -57,11 +57,11 @@ pub fn resolve_launch() -> NativeLaunch {
     let launch = match &startup {
         Startup::Profile { display } => NativeLaunch {
             app_id: app_id_for_slug(&slug_for(display).unwrap_or_else(|_| DEFAULT_SLUG.to_owned())),
-            title: format!("RustyMeter — {display}"),
+            title: window_title(display),
         },
         Startup::Picker { .. } => NativeLaunch {
             app_id: format!("RustyMeter-unsaved-{}", std::process::id()),
-            title: "RustyMeter".to_owned(),
+            title: window_title(""),
         },
     };
     let _ = STARTUP.set(startup);
@@ -380,6 +380,21 @@ fn agent_port_in_text(text: &str) -> Option<u16> {
         .take_while(|ch| ch.is_ascii_digit())
         .collect();
     digits.parse().ok()
+}
+
+/// Program name shown to people (window title, footer, Settings).
+/// The data folders keep the old "RustyMeter" name so nothing is lost.
+pub const APP_NAME: &str = "RailMeter";
+pub const APP_BYLINE: &str = "by Luiggy Neyra || Dibary Belmopan";
+
+/// Window title: "RailMeter · by … — Profile" (no profile part for the default one).
+pub fn window_title(display: &str) -> String {
+    let base = format!("{APP_NAME} · {APP_BYLINE}");
+    if display.is_empty() || display.eq_ignore_ascii_case("default") {
+        base
+    } else {
+        format!("{base} — {display}")
+    }
 }
 
 #[cfg(test)]
