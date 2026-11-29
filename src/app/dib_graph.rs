@@ -188,6 +188,7 @@ impl GraphState {
 
     /// Toolbar: span, +/-, Live, scale, line width, Ref, PNG.
     pub fn toolbar(&mut self, ui: &mut egui::Ui, mode: &str, current: f64, now: f64) {
+        let narrow = ui.available_width() < 560.0;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(span_label(self.span())).monospace());
             if ui.button("+").on_hover_text("Zoom in").clicked() && self.span_idx > 0 {
@@ -204,6 +205,19 @@ impl GraphState {
                 self.live = true;
                 self.measure = None;
             }
+            if narrow {
+                return;
+            }
+            self.toolbar_right(ui, mode, current);
+        });
+        if narrow {
+            ui.horizontal(|ui| self.toolbar_right(ui, mode, current));
+        }
+        let _ = now;
+    }
+
+    fn toolbar_right(&mut self, ui: &mut egui::Ui, mode: &str, current: f64) {
+        {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button("PNG")
@@ -250,8 +264,7 @@ impl GraphState {
                     self.scale.insert(mode.to_owned(), idx);
                 }
             });
-        });
-        let _ = now;
+        }
     }
 
     /// Draw the graph. Returns (min, avg, max) of the visible readings.

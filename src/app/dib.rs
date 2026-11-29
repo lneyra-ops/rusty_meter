@@ -307,8 +307,32 @@ impl super::MyApp {
             egui::WindowLevel::Normal
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+        // the 3-column layout needs room; the mini window can be small
+        let min = if mini {
+            Vec2::new(380.0, 240.0)
+        } else {
+            Vec2::new(1100.0, 560.0)
+        };
+        let min = match monitor {
+            Some(m) => Vec2::new(min.x.min(m.x - 16.0), min.y.min(m.y - 92.0)),
+            None => min,
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
         if first && !mini {
-            return; // keep the size Windows remembered
+            // keep the size Windows remembered, unless it no longer fits this screen
+            if let (Some(m), Some(r)) = (monitor, ctx.input(|i| i.viewport().inner_rect)) {
+                if r.width() > m.x - 16.0 || r.height() > m.y - 92.0 || r.width() < min.x {
+                    let fit = Vec2::new(
+                        r.width().max(min.x).min(m.x - 16.0),
+                        r.height().min(m.y - 92.0),
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                        0.0, 0.0,
+                    )));
+                }
+            }
+            return;
         }
         // only the screen changed while in the full window: leave it alone
         if !mini && before.is_some_and(|b| !b.0 && b.2 == compact) {
@@ -319,17 +343,20 @@ impl super::MyApp {
                 Vec2::new(480.0, 260.0)
             } else {
                 // taskbar (~48) + title bar (~32) + a small gap
-                let h = monitor
-                    .map(|m| m.y - 92.0)
-                    .unwrap_or(900.0)
-                    .clamp(560.0, 1600.0);
+                let h = monitor.map(|m| m.y - 92.0).unwrap_or(900.0).max(480.0);
                 Vec2::new(480.0, h)
             }
         } else {
-            self.job
+            let want = self
+                .job
                 .full_size
                 .map(|(w, h)| Vec2::new(w, h))
-                .unwrap_or(Vec2::new(1440.0, 940.0))
+                .unwrap_or(Vec2::new(1440.0, 940.0));
+            // never bigger than the screen (e.g. a 14" laptop at 150 %)
+            match monitor {
+                Some(m) => Vec2::new(want.x.min(m.x - 16.0), want.y.min(m.y - 92.0)),
+                None => want,
+            }
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         if mini && !compact {
@@ -598,7 +625,13 @@ impl super::MyApp {
                         ui.vertical(|ui| {
                             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                                 ui.label(RichText::new(val).color(CYAN).font(FontId::new(
-                                    if height > 90.0 { 58.0 } else { 44.0 },
+                                    if height > 90.0 {
+                                        58.0
+                                    } else if height < 70.0 {
+                                        36.0
+                                    } else {
+                                        44.0
+                                    },
                                     FontFamily::Name("B612Mono-Bold".into()),
                                 )));
                                 ui.label(RichText::new(unit).color(CYAN).font(FontId::new(
@@ -1022,11 +1055,11 @@ impl super::MyApp {
         ui.add_space(4.0);
         let rows = self.dib_hist_rows();
         let diode_table = label == "Diode" && !self.dib.hist_all;
-        let avail_h = (ui.available_height() - 52.0).max(150.0);
+        let avail_h = (ui.available_height() - 52.0).max(30.0 + 2.0 * 34.0);
         let header_h = 30.0;
         // fewer rows when there isn't room for readable ones (small screens, mini window)
         let rows_per_page =
-            rows_per_page.min(((avail_h - header_h) / 36.0).floor().max(3.0) as usize);
+            rows_per_page.min(((avail_h - header_h) / 36.0).floor().max(2.0) as usize);
         let row_h = (avail_h - header_h) / rows_per_page as f32;
 
         // build display rows
@@ -1539,25 +1572,30 @@ impl super::MyApp {
         self.dib_history_panel(ui, now, rpp);
     }
 
-    fn dib_center(&mut self, ui: &mut egui::Ui, now: f64, compact: bool) {
+    /// `bare`: no Graph/Histogram tabs and no toolbar (mini window on a short screen).
+    fn dib_center(&mut self, ui: &mut egui::Ui, now: f64, compact: bool, bare: bool) {
         let label = self.dib_mode_label();
         if !compact {
             ui.add_space(8.0);
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add(egui::Button::new("Graph").selected(!self.dib.tab_hist))
-                .clicked()
-            {
-                self.dib.tab_hist = false;
-            }
-            if ui
-                .add(egui::Button::new("Histogram").selected(self.dib.tab_hist))
-                .clicked()
-            {
-                self.dib.tab_hist = true;
-            }
-        });
+        if bare {
+            self.dib.tab_hist = false;
+        } else {
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new("Graph").selected(!self.dib.tab_hist))
+                    .clicked()
+                {
+                    self.dib.tab_hist = false;
+                }
+                if ui
+                    .add(egui::Button::new("Histogram").selected(self.dib.tab_hist))
+                    .clicked()
+                {
+                    self.dib.tab_hist = true;
+                }
+            });
+        }
         if self.dib.tab_hist {
             super::graph::show_histogram(
                 ui,
@@ -1573,14 +1611,23 @@ impl super::MyApp {
             );
             return;
         }
-        self.dib.graph.toolbar(ui, &label, self.curr_meas, now);
+        if !bare {
+            self.dib.graph.toolbar(ui, &label, self.curr_meas, now);
+        }
         let target = if self.metermode == MeterMode::Temp {
             self.cal_target()
         } else {
             None
         };
-        let bottom = if compact { 30.0 } else { 70.0 };
-        let h = (ui.available_height() - bottom).max(120.0);
+        let narrow = ui.available_width() < 620.0;
+        let bottom = if compact {
+            30.0
+        } else if narrow {
+            104.0
+        } else {
+            70.0
+        };
+        let h = (ui.available_height() - bottom).max(if compact { 60.0 } else { 120.0 });
         let hint = "Drag = measure · scroll = zoom · Shift+scroll or drag the time labels = go back · double-click = Live";
         let mut stats = None;
         ui.allocate_ui(Vec2::new(ui.available_width(), h), |ui| {
@@ -1626,7 +1673,7 @@ impl super::MyApp {
         if compact {
             return;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Update interval").small().color(DIM));
             let mut ms = self.graph_update_interval_ms as f64;
             if ui
@@ -1807,20 +1854,24 @@ impl super::MyApp {
             if mini {
                 self.dib_mini(ui, now);
             } else {
+                // side columns shrink a little on narrow screens so the graph keeps room
+                let w = ui.available_width();
+                let left_w = (w * 0.24).clamp(300.0, 372.0);
+                let right_w = (w * 0.30).clamp(370.0, 452.0);
                 egui::Panel::left("dib_left")
-                    .exact_size(372.0)
+                    .exact_size(left_w)
                     .resizable(false)
                     .show(ui, |ui| {
                         self.dib_left(ui, now);
                     });
                 egui::Panel::right("dib_right")
-                    .exact_size(452.0)
+                    .exact_size(right_w)
                     .resizable(false)
                     .show(ui, |ui| {
                         self.dib_right(ui, now);
                     });
                 egui::CentralPanel::default().show(ui, |ui| {
-                    self.dib_center(ui, now, false);
+                    self.dib_center(ui, now, false, false);
                 });
             }
         });
@@ -1840,16 +1891,19 @@ impl super::MyApp {
 
     fn dib_mini(&mut self, ui: &mut egui::Ui, now: f64) {
         let compact = self.job.compact;
-        self.dib_lcd(ui, if compact { 70.0 } else { 86.0 });
+        // short screens (e.g. 14" laptop at 150 %): smaller display, History keeps its room
+        let short = ui.available_height() < 760.0;
+        self.dib_lcd(ui, if compact || short { 64.0 } else { 86.0 });
         if compact {
             return;
         }
         ui.add_space(6.0);
         self.dib_mode_buttons(ui, false);
         ui.add_space(4.0);
-        let h = (ui.available_height() * 0.42).clamp(220.0, 440.0);
+        // Mark row + History (3 readable rows + pager) need about 300 points
+        let h = (ui.available_height() - 350.0).clamp(90.0, 440.0);
         ui.allocate_ui(Vec2::new(ui.available_width(), h), |ui| {
-            self.dib_center(ui, now, true);
+            self.dib_center(ui, now, true, short);
         });
         ui.add_space(6.0);
         if self.metermode == MeterMode::Temp {
