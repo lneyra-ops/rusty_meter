@@ -121,6 +121,8 @@ pub struct DibUi {
     pub resume_prompt: bool,
     pub resume_info: Option<(usize, String)>,
     pub mode_changed_at: f64,
+    /// When the window was last re-sized by the app (zoom waits for it to settle).
+    pub sized_at: f64,
     pub hk_problems: Vec<(String, String)>,
     pub applied_view: Option<(bool, bool, bool, i32)>,
     pub png_rect: Option<egui::Rect>,
@@ -156,6 +158,7 @@ impl Default for DibUi {
             resume_prompt: false,
             resume_info: None,
             mode_changed_at: -100.0,
+            sized_at: -100.0,
             hk_problems: Vec::new(),
             applied_view: None,
             png_rect: None,
@@ -181,6 +184,8 @@ impl super::MyApp {
         }
         self.dib.init_done = true;
         ctx.set_theme(egui::Theme::Dark);
+        // Ctrl +/- would fight the mini window's own zoom
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.style_mut_of(egui::Theme::Dark, |st| {
             use egui::TextStyle::*;
             for (ts, size) in [
@@ -284,10 +289,17 @@ impl super::MyApp {
     /// Window size / always-on-top for full vs mini.
     pub(super) fn dib_apply_view(&mut self, ctx: &egui::Context) {
         // the mini window is as tall as the screen it is on (minus the taskbar)
+        let zoom = ctx.zoom_factor();
         let monitor = ctx.input(|i| i.viewport().monitor_size);
-        let mon_h = monitor.map(|m| m.y.round() as i32).unwrap_or(0);
-        let want = (self.job.mini, self.job.pinned, self.job.compact, mon_h);
+        // Re-size only when the window kind changes (not on every screen-size report:
+        // those move with the mini window's zoom and would fight it).
+        let want = (self.job.mini, self.job.pinned, self.job.compact, 0);
         if self.dib.applied_view == Some(want) {
+            return;
+        }
+        if (zoom - 1.0).abs() > 0.001 {
+            // size the windows at normal zoom; the mini zoom is worked out again after
+            ctx.set_zoom_factor(1.0);
             return;
         }
         if self.job.mini
@@ -309,7 +321,7 @@ impl super::MyApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
         // the 3-column layout needs room; the mini window can be small
         let min = if mini {
-            Vec2::new(380.0, 240.0)
+            Vec2::new(180.0, 160.0)
         } else {
             Vec2::new(1100.0, 560.0)
         };
@@ -359,6 +371,7 @@ impl super::MyApp {
             }
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        self.dib.sized_at = ctx.input(|i| i.time);
         if mini && !compact {
             // start at the top of the screen so the whole window is visible
             if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
@@ -369,6 +382,37 @@ impl super::MyApp {
                     )));
                 }
             }
+        }
+    }
+
+    /// Mini window: everything zooms with the window width, so stretching or
+    /// shrinking it keeps the same layout, just bigger or smaller.
+    pub(super) fn dib_mini_zoom(&mut self, ctx: &egui::Context) {
+        let zoom = ctx.zoom_factor();
+        if !self.job.mini {
+            if (zoom - 1.0).abs() > 0.001 {
+                ctx.set_zoom_factor(1.0);
+            }
+            return;
+        }
+        // wait until the mini window has its size, then follow the user's resizing
+        let want = (self.job.mini, self.job.pinned, self.job.compact, 0);
+        if self.dib.applied_view != Some(want) || ctx.input(|i| i.time) - self.dib.sized_at < 0.8 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            return;
+        }
+        // width in real pixels (this frame's points × this frame's scale: always consistent)
+        let rect = ctx.content_rect();
+        let px = rect.size() * ctx.pixels_per_point();
+        let native = ctx.native_pixels_per_point().unwrap_or(1.0);
+        // follow the width, but never so big that the window can't hold the
+        // short layout (about 640 points tall) - whichever runs out first
+        let min_h = if self.job.compact { 180.0 } else { 640.0 };
+        let z = (px.x / (480.0 * native))
+            .min(px.y / (min_h * native))
+            .clamp(0.75, 3.0);
+        if (z - zoom).abs() > 0.03 {
+            ctx.set_zoom_factor(z);
         }
     }
 
@@ -1830,6 +1874,7 @@ impl super::MyApp {
         let now = ctx.input(|i| i.time);
         self.dib_init(&ctx);
         self.dib_apply_view(&ctx);
+        self.dib_mini_zoom(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.job.clean_exit = true;
             self.job_on_close();
@@ -1965,16 +2010,45 @@ impl super::MyApp {
         if !self.dib.settings_open {
             return;
         }
+        // Its own window, centered on the screen RustyMeter is on.
+        let (outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
+        let mon = monitor.unwrap_or(Vec2::new(1920.0, 1080.0));
+        let size = Vec2::new(460.0, (mon.y - 140.0).clamp(360.0, 900.0));
+        let origin = outer
+            .map(|r| {
+                let c = r.center();
+                egui::pos2((c.x / mon.x).floor() * mon.x, (c.y / mon.y).floor() * mon.y)
+            })
+            .unwrap_or(egui::Pos2::ZERO);
+        let pos = origin + (mon - size) / 2.0;
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("RustyMeter · Settings")
+            .with_inner_size(size)
+            .with_min_inner_size([420.0, 300.0])
+            .with_position(pos);
+        if self.job.mini && self.job.pinned {
+            builder = builder.with_window_level(egui::WindowLevel::AlwaysOnTop);
+        }
         let mut open = true;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_TOP, [-8.0, 64.0])
-            .default_width(400.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().min_scrolled_height(ctx.content_rect().height() - 150.0).max_height(ctx.content_rect().height() - 150.0).show(ui, |ui| {
-                    ui.set_width(372.0);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("rm_settings"), builder, |ctx, _class| {
+            if ctx.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape)) {
+                open = false;
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
+                open = false;
+            }
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Settings").size(18.0).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 14.0);
                     let sec = |ui: &mut egui::Ui, t: &str| {
                         ui.add_space(10.0);
                         ui.label(RichText::new(t.to_uppercase()).size(10.5).color(Color32::from_gray(130)));
@@ -2153,6 +2227,7 @@ impl super::MyApp {
                     }
                 });
             });
+        });
         if !open {
             self.dib.settings_open = false;
         }

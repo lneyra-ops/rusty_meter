@@ -250,7 +250,11 @@ impl super::MyApp {
         let mut te = egui::TextEdit::singleline(text)
             .hint_text(hint)
             .desired_width(width)
-            .font(egui::TextStyle::Heading);
+            .font(egui::TextStyle::Heading)
+            // room around the text so it sits in the middle of the box
+            .margin(egui::Margin::symmetric(8, 5))
+            .min_size(egui::vec2(width, 34.0))
+            .vertical_align(egui::Align::Center);
         if error {
             te = te.text_color(RED);
         }
