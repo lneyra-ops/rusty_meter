@@ -250,7 +250,7 @@ impl super::MyApp {
     fn job_misc(&mut self, now: f64) {
         self.job_before_switch();
         let today = chrono::Local::now().date_naive();
-        let jobs = job::scan_jobs(&self.job.folder_path());
+        let jobs = job::scan_jobs_live(&self.job.folder_path(), self.job_ui.recorder.live_stats());
         let mut used: Vec<String> = jobs.into_iter().map(|j| j.wo).collect();
         used.push(self.job.wo.clone());
         let id = job::next_misc_id(today, used.iter().map(|s| s.as_str()));
@@ -581,7 +581,10 @@ impl super::MyApp {
                             {
                                 self.job_ui.open_dialog = true;
                                 self.job_ui.search.clear();
-                                self.job_ui.jobs = job::scan_jobs(&self.job.folder_path());
+                                self.job_ui.jobs = job::scan_jobs_live(
+                                    &self.job.folder_path(),
+                                    self.job_ui.recorder.live_stats(),
+                                );
                             }
                             if ui
                                 .button("Misc")
@@ -678,7 +681,10 @@ impl super::MyApp {
                 {
                     self.job_ui.open_dialog = true;
                     self.job_ui.search.clear();
-                    self.job_ui.jobs = job::scan_jobs(&self.job.folder_path());
+                    self.job_ui.jobs = job::scan_jobs_live(
+                        &self.job.folder_path(),
+                        self.job_ui.recorder.live_stats(),
+                    );
                 }
                 if ui
                     .button("Misc job")

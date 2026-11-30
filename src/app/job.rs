@@ -507,6 +507,22 @@ impl Recorder {
         }
     }
 
+    /// (file, (device, readings, marked)) of the open recording, from memory:
+    /// that file changes every few seconds, so reading it from disk again
+    /// on every job-list refresh would stall the window more as the day grows.
+    pub fn live_stats(&self) -> Option<(PathBuf, (String, u64, u64))> {
+        let path = self.path.clone()?;
+        let marked = self.rows.iter().filter(|r| r.kind == "mark").count() as u64;
+        let device = self
+            .rows
+            .iter()
+            .rev()
+            .find(|r| !r.device.is_empty())
+            .map(|r| r.device.clone())
+            .unwrap_or_default();
+        Some((path, (device, self.rows.len() as u64, marked)))
+    }
+
     /// Save everything now and forget the file (next write loads it again).
     pub fn close(&mut self) {
         self.collect(true);
@@ -535,6 +551,11 @@ pub struct JobInfo {
 
 /// Scan `folder` for recording files and group them by job, newest first.
 pub fn scan_jobs(folder: &Path) -> Vec<JobInfo> {
+    scan_jobs_live(folder, None)
+}
+
+/// scan_jobs, taking the open recording's numbers from memory (`live`).
+pub fn scan_jobs_live(folder: &Path, live: Option<(PathBuf, (String, u64, u64))>) -> Vec<JobInfo> {
     let mut jobs: Vec<JobInfo> = Vec::new();
     let Ok(dir) = std::fs::read_dir(folder) else {
         return jobs;
@@ -559,7 +580,11 @@ pub fn scan_jobs(folder: &Path) -> Vec<JobInfo> {
                 continue;
             }
             let p2 = part2_path(&p);
-            if !name.contains("_part2.") && p2.exists() {
+            if let Some((_, stats)) = live.as_ref().filter(|(lp, _)| lp == &p) {
+                stats.clone()
+            } else if live.as_ref().is_some_and(|(lp, _)| part2_path(lp) == p) {
+                continue; // the open file's rows in memory include its part2
+            } else if !name.contains("_part2.") && p2.exists() {
                 read_job_files_merged(&p, &p2)
             } else {
                 read_job_file_cached(&p, &meta)
@@ -692,6 +717,35 @@ mod tests {
             .unwrap();
         r.set_time(t);
         r
+    }
+
+    #[test]
+    fn scan_jobs_takes_the_open_file_from_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-000123_iPad_2026-11-30.xlsx");
+        let mut rec = Recorder::default();
+        for kind in ["auto", "mark", "auto"] {
+            let row = Row {
+                kind,
+                wo: "BMP-WO-000123".into(),
+                device: "iPad".into(),
+                ..Default::default()
+            };
+            rec.write(&path, &row).unwrap();
+        }
+        // the save runs in the background: wait for the file, not for its rows
+        for _ in 0..200 {
+            if path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rec.tick();
+        }
+        // the disk may still be behind; the list must show what was recorded
+        let jobs = scan_jobs_live(dir.path(), rec.live_stats());
+        let j = jobs.iter().find(|j| j.wo == "BMP-WO-000123").unwrap();
+        assert_eq!((j.readings, j.marked, j.device.as_str()), (3, 1, "iPad"));
+        rec.close();
     }
 
     #[test]

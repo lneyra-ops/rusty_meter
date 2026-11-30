@@ -303,7 +303,18 @@ impl super::MyApp {
     }
 
     pub(super) fn dib_reload_marks(&mut self) {
-        self.dib.marks = history::load_marks(&self.job.folder_path());
+        let mut fresh = history::load_marks(&self.job.folder_path());
+        // keep marks the files don't hold yet: still being saved in the
+        // background, or never saved because no job is open
+        let unsaved: Vec<_> = std::mem::take(&mut self.dib.marks)
+            .into_iter()
+            .filter(|m| !fresh.iter().any(|f| f.ts_raw == m.ts_raw && f.wo == m.wo))
+            .collect();
+        if !unsaved.is_empty() {
+            fresh.extend(unsaved);
+            fresh.sort_by(|a, b| b.ts_raw.cmp(&a.ts_raw));
+        }
+        self.dib.marks = fresh;
         self.dib.marks_loaded = true;
     }
 
@@ -494,6 +505,7 @@ impl super::MyApp {
             _ => 0.0,
         };
         if !self.job.auto_mark
+            || !self.job_saves()
             || floor == 0.0
             || self.scpi_is_psu
             || self.connection_state != super::ConnectionState::Connected
@@ -594,16 +606,20 @@ impl super::MyApp {
         );
         self.dib.note.clear();
         self.dib.hist_page = 0;
-        play_saved_sound();
+        let saves = self.job_saves();
+        if saves {
+            play_saved_sound(); // the ding means "saved"
+        }
         let v = self.dib.marks[0].display();
         self.dib_toast(
             format!(
-                "Marked {v}{}",
+                "Marked {v}{}{}",
                 if line.is_empty() {
                     String::new()
                 } else {
                     format!(" · {line}")
-                }
+                },
+                if saves { "" } else { " – not saved (no job)" }
             ),
             now,
         );
@@ -921,7 +937,8 @@ impl super::MyApp {
 
     fn dib_refresh_recent(&mut self, now: f64) {
         if now - self.dib.recent_at > 5.0 {
-            self.dib.recent = job::scan_jobs(&self.job.folder_path());
+            let live = self.job_ui.recorder.live_stats();
+            self.dib.recent = job::scan_jobs_live(&self.job.folder_path(), live);
             self.dib.recent_at = now;
         }
     }
@@ -1711,6 +1728,9 @@ impl super::MyApp {
         self.job_ui.recorder.close();
         let mut ok = true;
         for (f, ts) in by_file {
+            if !f.exists() {
+                continue; // mark not saved to a file (no job): renamed in memory only
+            }
             // Ok(0) = none of those readings were found in the file.
             if !matches!(history::rename_line(&f, &ts, text), Ok(n) if n > 0) {
                 ok = false;
@@ -2990,11 +3010,13 @@ fn open_in_file_manager(p: &std::path::Path) {
 /// Dock at the top). Falls back to the whole monitor minus room for a bottom
 /// taskbar when Windows can't tell us.
 pub(super) fn work_area(ctx: &egui::Context) -> Option<egui::Rect> {
+    let zoom = ctx.zoom_factor(); // read outside ctx.input: no nested context lock
     let (outer, monitor, ppp) = ctx.input(|i| {
         (
             i.viewport().outer_rect,
             i.viewport().monitor_size,
-            i.viewport().native_pixels_per_point.unwrap_or(1.0),
+            // egui's window rects are in points of zoom × screen scale
+            i.viewport().native_pixels_per_point.unwrap_or(1.0) * zoom,
         )
     });
     #[cfg(windows)]
