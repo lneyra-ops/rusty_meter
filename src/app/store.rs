@@ -13,7 +13,7 @@ use xlsxwriter::worksheet::table::{TableColumn, TableOptions, TableStyleType};
 
 pub const TS_FMT: &str = "%Y-%m-%d %H:%M:%S%.3f";
 pub const SHEET: &str = "Readings";
-pub const HEADERS: [&str; 11] = [
+pub const HEADERS: [&str; 12] = [
     "Time",
     "Kind",
     "Mode",
@@ -25,6 +25,7 @@ pub const HEADERS: [&str; 11] = [
     "Diode",
     "Work order",
     "Device",
+    "Edited",
 ];
 
 /// One saved reading.
@@ -42,6 +43,8 @@ pub struct Rec {
     pub diode_type: String,
     pub wo: String,
     pub device: String,
+    /// Set when the value was changed by hand: what it was ("was 4.72598 Ohm").
+    pub edited: String,
 }
 
 impl Rec {
@@ -108,6 +111,7 @@ fn read_csv(path: &Path) -> Vec<Rec> {
             diode_type: csv_text_back(g(8)),
             wo: csv_text_back(g(9)),
             device: csv_text_back(g(10)),
+            edited: csv_text_back(g(11)),
         });
     }
     out
@@ -159,6 +163,7 @@ fn try_read_xlsx(path: &Path) -> io::Result<Vec<Rec>> {
             diode_type: text(row.get(8)),
             wo: text(row.get(9)),
             device: text(row.get(10)),
+            edited: text(row.get(11)),
         });
     }
     Ok(out)
@@ -243,6 +248,7 @@ fn write_csv(path: &Path, rows: &[Rec]) -> io::Result<()> {
         "diode_type",
         "work_order",
         "device",
+        "edited",
     ])
     .map_err(io_err)?;
     for r in rows.iter().rev() {
@@ -263,6 +269,7 @@ fn write_csv(path: &Path, rows: &[Rec]) -> io::Result<()> {
             &csv_text(&r.diode_type),
             &csv_text(&r.wo),
             &csv_text(&r.device),
+            &csv_text(&r.edited),
         ])
         .map_err(io_err)?;
     }
@@ -279,7 +286,7 @@ fn write_xlsx(path: &Path, rows: &[Rec]) -> io::Result<()> {
         num_f.set_num_format("0.000000");
         ws.set_column(0, 0, 23.0, None).map_err(io_err)?;
         ws.set_column(5, 8, 16.0, None).map_err(io_err)?;
-        ws.set_column(9, 10, 20.0, None).map_err(io_err)?;
+        ws.set_column(9, 11, 20.0, None).map_err(io_err)?;
         // newest reading on top
         for (i, r) in rows.iter().rev().enumerate() {
             let row = 1 + i as u32;
@@ -312,6 +319,7 @@ fn write_xlsx(path: &Path, rows: &[Rec]) -> io::Result<()> {
                 (8, &r.diode_type),
                 (9, &r.wo),
                 (10, &r.device),
+                (11, &r.edited),
             ] {
                 if !s.is_empty() {
                     ws.write_string(row, c, s, None).map_err(io_err)?;
@@ -384,6 +392,7 @@ mod tests {
                 diode_type: String::new(),
                 wo: "BMP-WO-000001".into(),
                 device: "X".into(),
+                edited: String::new(),
             }
         };
         let rows = vec![

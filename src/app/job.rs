@@ -507,6 +507,21 @@ impl Recorder {
         }
     }
 
+    /// Add finished rows with their own times (unsaved marks moved into a
+    /// job) and save them in the background right away.
+    pub fn add_rows(&mut self, path: &Path, recs: Vec<Rec>) -> io::Result<()> {
+        self.ensure(path)?;
+        self.collect(true); // a save in flight would bring back its own row count
+        self.rows.extend(recs);
+        self.rows.sort_by(|a, b| a.ts_raw.cmp(&b.ts_raw));
+        // older rows now sit between saved ones: the whole file is out of date
+        self.saved = 0;
+        let now = std::time::Instant::now();
+        self.dirty_at = Some(now.checked_sub(SAVE_EVERY).unwrap_or(now));
+        self.tick();
+        Ok(())
+    }
+
     /// (file, (device, readings, marked)) of the open recording, from memory:
     /// that file changes every few seconds, so reading it from disk again
     /// on every job-list refresh would stall the window more as the day grows.
@@ -717,6 +732,37 @@ mod tests {
             .unwrap();
         r.set_time(t);
         r
+    }
+
+    #[test]
+    fn moved_marks_keep_their_own_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-000124_X_2026-11-30.xlsx");
+        let mut rec = Recorder::default();
+        let row = Row {
+            kind: "auto",
+            wo: "BMP-WO-000124".into(),
+            ..Default::default()
+        };
+        rec.write(&path, &row).unwrap();
+        let mut old = Rec {
+            kind: "mark".into(),
+            wo: "BMP-WO-000124".into(),
+            ..Default::default()
+        };
+        old.set_time(
+            chrono::NaiveDateTime::parse_from_str(
+                "2020-01-01 09:00:00.000",
+                super::super::store::TS_FMT,
+            )
+            .unwrap(),
+        );
+        rec.add_rows(&path, vec![old]).unwrap();
+        rec.close();
+        let rows = super::super::store::read_file(&path);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].ts_raw, "2020-01-01 09:00:00.000"); // oldest first in the app
+        assert_eq!(rows[0].kind, "mark");
     }
 
     #[test]

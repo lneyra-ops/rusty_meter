@@ -114,6 +114,8 @@ pub fn read_rows(path: &Path) -> Vec<CsvRow> {
                 wo: r.wo,
                 device: r.device,
                 file: path.to_path_buf(),
+                edited: r.edited,
+                unsaved: false,
             },
         })
         .collect()
@@ -414,7 +416,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
             ws.write_string(r, 0, &point, Some(&cell)).map_err(e)?;
             ws.write_string(r, 1, &res, Some(if is_bad { &bad } else { &good }))
                 .map_err(e)?;
-            ws.write_string(r, 2, &m.display(), Some(&cell))
+            ws.write_string(r, 2, &m.display_tagged(), Some(&cell))
                 .map_err(e)?;
             let why = if m.note.is_empty() {
                 why
@@ -570,8 +572,12 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
                     .iter()
                     .rev()
                     .find(|m| !m.is_direct())
-                    .map(|m| m.display());
-                let dir = ms.iter().rev().find(|m| m.is_direct()).map(|m| m.display());
+                    .map(|m| m.display_tagged());
+                let dir = ms
+                    .iter()
+                    .rev()
+                    .find(|m| m.is_direct())
+                    .map(|m| m.display_tagged());
                 ws.write_string(
                     r,
                     2,
@@ -585,7 +591,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
                 .map_err(e)?;
                 "Diode".to_owned()
             } else {
-                ws.write_string(r, 2, &last.display(), Some(&cell))
+                ws.write_string(r, 2, &last.display_tagged(), Some(&cell))
                     .map_err(e)?;
                 last.mode.clone()
             };
@@ -661,7 +667,8 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
                 ws.write_string(r, 5, "OL", Some(&base)).map_err(e)?;
             }
             ws.write_string(r, 6, &m.unit, Some(&base)).map_err(e)?;
-            ws.write_string(r, 7, &m.shown, Some(&base)).map_err(e)?;
+            ws.write_string(r, 7, &m.shown_tagged(), Some(&base))
+                .map_err(e)?;
             ws.write_string(r, 8, &m.note, Some(&base)).map_err(e)?;
             ws.write_string(r, 9, &m.wo, Some(&base)).map_err(e)?;
             ws.write_string(r, 10, &m.device, Some(&base)).map_err(e)?;
@@ -870,7 +877,7 @@ pub fn export_history(folder: &Path, marks: &[Mark], ids: &[usize]) -> Result<Pa
         } else {
             ws.write_string(r, 4, "OL", Some(&base)).map_err(e)?;
         }
-        ws.write_string(r, 5, &m.display(), Some(&base))
+        ws.write_string(r, 5, &m.display_tagged(), Some(&base))
             .map_err(e)?;
         ws.write_string(r, 6, &m.note, Some(&base)).map_err(e)?;
         ws.write_string(r, 7, &m.wo, Some(&base)).map_err(e)?;
@@ -1079,6 +1086,8 @@ mod tests {
             wo: String::new(),
             device: String::new(),
             file: PathBuf::new(),
+            edited: String::new(),
+            unsaved: false,
         };
         assert_eq!(verdict(&m, &tr).0, "Short");
         m.value = 0.45;

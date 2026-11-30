@@ -24,6 +24,10 @@ pub struct Mark {
     pub wo: String,
     pub device: String,
     pub file: PathBuf,
+    /// Value changed by hand: what it was ("was 4.72598 Ohm"); empty if not.
+    pub edited: String,
+    /// Marked with no work order or Misc job: on screen only, not in a file.
+    pub unsaved: bool,
 }
 
 impl Mark {
@@ -51,6 +55,24 @@ impl Mark {
             format!("{} {}", self.value, self.unit)
         } else {
             self.shown.clone()
+        }
+    }
+}
+
+impl Mark {
+    /// display() plus " (edited)" when the value was changed by hand.
+    pub fn display_tagged(&self) -> String {
+        if self.edited.is_empty() {
+            self.display()
+        } else {
+            format!("{} (edited)", self.display())
+        }
+    }
+    pub fn shown_tagged(&self) -> String {
+        if self.edited.is_empty() {
+            self.shown.clone()
+        } else {
+            format!("{} (edited)", self.shown)
         }
     }
 }
@@ -116,6 +138,8 @@ pub fn read_marks(path: &Path) -> Vec<Mark> {
             wo: r.wo,
             device: r.device,
             file: path.to_path_buf(),
+            edited: r.edited,
+            unsaved: false,
         })
         .collect()
 }
@@ -141,6 +165,105 @@ pub fn rename_line(file: &Path, ts_list: &[String], new_line: &str) -> std::io::
         super::store::write_file(file, &rows)?;
     }
     Ok(changed)
+}
+
+/// What to do with one marked reading in its file.
+pub enum Change {
+    /// New value, shown text, line, note, "edited" text.
+    Edit {
+        value: f64,
+        shown: String,
+        line: String,
+        note: String,
+        edited: String,
+    },
+    Delete,
+}
+
+/// Edit or delete the marked reading with this timestamp in `file`.
+/// Returns how many rows changed (0 = not found).
+pub fn change_mark(file: &Path, ts_raw: &str, change: &Change) -> std::io::Result<usize> {
+    if !file.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file not found: {}", file.display()),
+        ));
+    }
+    let mut rows = super::store::read_file(file);
+    let hit = |r: &super::store::Rec| r.kind == "mark" && r.ts_raw == ts_raw;
+    let changed = rows.iter().filter(|r| hit(r)).count();
+    if changed == 0 {
+        return Ok(0);
+    }
+    match change {
+        Change::Delete => rows.retain(|r| !hit(r)),
+        Change::Edit {
+            value,
+            shown,
+            line,
+            note,
+            edited,
+        } => {
+            for r in rows.iter_mut().filter(|r| hit(r)) {
+                r.value = *value;
+                r.shown = shown.clone();
+                r.line = line.clone();
+                r.note = note.clone();
+                r.edited = edited.clone();
+            }
+        }
+    }
+    super::store::write_file(file, &rows)?;
+    Ok(changed)
+}
+
+/// Split shown text like "12.5063 kOhm" into the number and its unit, and
+/// the factor from that number to the stored value (kOhm → 1000).
+pub fn shown_parts(m: &Mark) -> (String, String, f64) {
+    if m.is_diode() {
+        return (format!("{:.0}", m.value * 1000.0), "mV".into(), 1e-3);
+    }
+    if m.is_ol() {
+        return (String::new(), m.unit.trim().to_owned(), 1.0);
+    }
+    let t = m.shown.trim();
+    let cut = t
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
+        .unwrap_or(t.len());
+    let (num, unit) = (t[..cut].trim(), t[cut..].trim());
+    let unit = if unit.is_empty() { m.unit.trim() } else { unit };
+    let factor = match num.parse::<f64>() {
+        Ok(n) if n != 0.0 && n.is_finite() && m.value.is_finite() && m.value != 0.0 => {
+            10f64.powf((m.value / n).abs().log10().round())
+        }
+        // zero (or no number): the unit's prefix says the scale (mVDC → 0.001)
+        _ => unit_prefix_factor(unit),
+    };
+    let num = if num.is_empty() && m.value.is_finite() {
+        format!("{}", m.value / factor)
+    } else {
+        num.to_owned()
+    };
+    (num, unit.to_owned(), factor)
+}
+
+/// Scale of a unit's metric prefix: "mVDC" → 0.001, "kOhm" → 1000, "Ohm" → 1.
+fn unit_prefix_factor(unit: &str) -> f64 {
+    let mut c = unit.chars();
+    let Some(p) = c.next() else {
+        return 1.0;
+    };
+    if c.as_str().is_empty() {
+        return 1.0; // a one-letter unit ("V", "A") has no prefix
+    }
+    match p {
+        'n' => 1e-9,
+        'u' | 'µ' | 'μ' => 1e-6,
+        'm' => 1e-3,
+        'k' => 1e3,
+        'M' => 1e6,
+        _ => 1.0,
+    }
 }
 
 /// One History row in Diode: a line with its Indirect and Direct readings.
@@ -243,6 +366,90 @@ pub fn mixed_rows(marks: &[Mark], ids: &[usize]) -> Vec<Disp> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edit_and_delete_a_mark_in_its_file() {
+        use super::super::store::{Rec, read_file, write_file};
+        use super::{Change, change_mark, read_marks};
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("BMP-WO-000009_X_2026-11-30.xlsx");
+        let rec = |ts: &str, kind: &str, v: f64| {
+            let mut r = Rec {
+                kind: kind.into(),
+                mode: "Ohm".into(),
+                value: v,
+                unit: "Ohm".into(),
+                shown: format!("{v} Ohm"),
+                wo: "BMP-WO-000009".into(),
+                ..Default::default()
+            };
+            r.set_time(chrono::NaiveDateTime::parse_from_str(ts, super::TS_FMT).unwrap());
+            r
+        };
+        write_file(
+            &p,
+            &[
+                rec("2026-11-30 10:00:00.000", "mark", 1.0),
+                rec("2026-11-30 10:00:01.000", "auto", 1.0),
+                rec("2026-11-30 10:00:02.000", "mark", 2.0),
+            ],
+        )
+        .unwrap();
+        let edit = Change::Edit {
+            value: 2.5,
+            shown: "2.5 Ohm".into(),
+            line: "R12".into(),
+            note: "n".into(),
+            edited: "was 2 Ohm".into(),
+        };
+        assert_eq!(
+            change_mark(&p, "2026-11-30 10:00:02.000", &edit).unwrap(),
+            1
+        );
+        let m = read_marks(&p);
+        let e = m.iter().find(|m| m.line == "R12").unwrap();
+        assert_eq!((e.value, e.edited.as_str()), (2.5, "was 2 Ohm"));
+        assert_eq!(e.display_tagged(), "2.5 Ohm (edited)");
+        // the automatic row with no mark is never touched
+        assert_eq!(
+            change_mark(&p, "2026-11-30 10:00:01.000", &Change::Delete).unwrap(),
+            0
+        );
+        assert_eq!(
+            change_mark(&p, "2026-11-30 10:00:00.000", &Change::Delete).unwrap(),
+            1
+        );
+        assert_eq!(read_file(&p).len(), 2);
+        assert_eq!(read_marks(&p).len(), 1);
+    }
+
+    #[test]
+    fn value_is_edited_in_the_unit_shown() {
+        let m = |v: f64, shown: &str, mode: &str| super::Mark {
+            value: v,
+            shown: shown.into(),
+            mode: mode.into(),
+            ..Default::default()
+        };
+        let (n, u, f) = super::shown_parts(&m(12506.3, "12.5063 kOhm", "Ohm"));
+        assert_eq!((n.as_str(), u.as_str(), f), ("12.5063", "kOhm", 1000.0));
+        let (n, u, f) = super::shown_parts(&m(0.0123, "12.3000 mVDC", "VDC"));
+        assert_eq!((n.as_str(), u.as_str(), f), ("12.3000", "mVDC", 0.001));
+        let (_, u, f) = super::shown_parts(&m(0.0, "0.00000 mVDC", "VDC"));
+        assert_eq!((u.as_str(), f), ("mVDC", 0.001));
+        let (_, u, f) = super::shown_parts(&m(0.0, "0.000 Ohm", "Ohm"));
+        assert_eq!((u.as_str(), f), ("Ohm", 1.0));
+        let ol = super::Mark {
+            value: 9.9e37,
+            shown: "OVERLOAD".into(),
+            unit: "Ohm".into(),
+            mode: "Ohm".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::shown_parts(&ol).1, "Ohm");
+        let (n, u, f) = super::shown_parts(&m(0.452, "0.452 V", "Diode"));
+        assert_eq!((n.as_str(), u.as_str(), f), ("452", "mV", 0.001));
+    }
+
     #[test]
     fn rename_line_missing_file_is_err() {
         let p = std::env::temp_dir()

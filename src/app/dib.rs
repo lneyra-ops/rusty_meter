@@ -96,6 +96,22 @@ pub struct HistWin {
     pub page: usize,
 }
 
+/// Edit box for a marked reading (a diode pair offers both readings).
+pub struct EditBox {
+    /// (time, work order) of each reading: indexes can change while it is open.
+    pub keys: Vec<(String, String)>,
+    pub pick: usize,
+    pub value: String,
+    /// The value text as first shown: unchanged text keeps the exact reading.
+    pub orig_value: String,
+    pub unit: String,
+    pub factor: f64,
+    pub line: String,
+    pub note: String,
+    pub confirm_delete: bool,
+    pub error: String,
+}
+
 /// Screen state for the Dibary layout (not saved).
 pub struct DibUi {
     pub graph: GraphState,
@@ -125,6 +141,10 @@ pub struct DibUi {
     pub recent_at: f64,
     pub init_done: bool,
     pub resume_prompt: bool,
+    /// A job was opened while unsaved marks exist: ask to move them into it.
+    pub move_ask: bool,
+    /// Edit / delete box for one marked reading.
+    pub edit: Option<EditBox>,
     pub resume_info: Option<(usize, String)>,
     pub mode_changed_at: f64,
     /// When the window was last re-sized by the app (zoom waits for it to settle).
@@ -173,6 +193,8 @@ impl Default for DibUi {
             recent_at: -100.0,
             init_done: false,
             resume_prompt: false,
+            move_ask: false,
+            edit: None,
             resume_info: None,
             mode_changed_at: -100.0,
             sized_at: -100.0,
@@ -505,7 +527,6 @@ impl super::MyApp {
             _ => 0.0,
         };
         if !self.job.auto_mark
-            || !self.job_saves()
             || floor == 0.0
             || self.scpi_is_psu
             || self.connection_state != super::ConnectionState::Connected
@@ -602,14 +623,14 @@ impl super::MyApp {
                 wo: row.wo,
                 device: row.device,
                 file: self.job_csv_path(),
+                edited: String::new(),
+                unsaved: !self.job_saves(),
             },
         );
         self.dib.note.clear();
         self.dib.hist_page = 0;
         let saves = self.job_saves();
-        if saves {
-            play_saved_sound(); // the ding means "saved"
-        }
+        play_saved_sound();
         let v = self.dib.marks[0].display();
         self.dib_toast(
             format!(
@@ -619,7 +640,7 @@ impl super::MyApp {
                 } else {
                     format!(" · {line}")
                 },
-                if saves { "" } else { " – not saved (no job)" }
+                if saves { "" } else { " · unsaved (no job)" }
             ),
             now,
         );
@@ -1250,6 +1271,7 @@ impl super::MyApp {
         let mut rename_req: Option<(Vec<usize>, String)> = None;
         let mut copy_req: Option<String> = None;
         let mut set_dtype: Option<bool> = None;
+        let mut edit_req: Option<Vec<usize>> = None;
         egui::Frame::new()
             .stroke(Stroke::new(1.0, Color32::from_gray(45)))
             .corner_radius(CornerRadius::same(4))
@@ -1462,6 +1484,21 @@ impl super::MyApp {
                                 }
                             })
                             .unwrap_or_default();
+                        let tags: String = [
+                            (
+                                idxs.iter().any(|&j| self.dib.marks[j].unsaved),
+                                " · unsaved",
+                            ),
+                            (
+                                idxs.iter().any(|&j| !self.dib.marks[j].edited.is_empty()),
+                                " · edited",
+                            ),
+                        ]
+                        .iter()
+                        .filter(|(on, _)| *on)
+                        .map(|(_, t)| *t)
+                        .collect();
+                        let when = format!("{when}{tags}");
                         ui.painter().text(
                             egui::pos2(x, ty + g.size().y + 1.0),
                             egui::Align2::LEFT_TOP,
@@ -1591,11 +1628,41 @@ impl super::MyApp {
                             );
                         }
                     }
+                    // ✎ = edit or delete this reading
+                    let pen = egui::Rect::from_center_size(
+                        egui::pos2(
+                            rr.right() - if diode_table { 216.0 } else { 142.0 },
+                            rr.center().y,
+                        ),
+                        Vec2::new(18.0, 22.0),
+                    );
+                    let pr = ui
+                        .interact(pen, ui.id().with(("pen", k)), Sense::click())
+                        .on_hover_text("Edit or delete this reading");
+                    // shown while the pointer is on the row (it would cover long times)
+                    if rresp.hovered() || pr.hovered() {
+                        ui.painter()
+                            .rect_filled(pen.expand(2.0), 4.0, Color32::from_gray(40));
+                        ui.painter().text(
+                            pen.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "✏",
+                            FontId::proportional(14.0),
+                            if pr.hovered() {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_gray(150)
+                            },
+                        );
+                    }
+                    if pr.clicked() {
+                        edit_req = Some(idxs.clone());
+                    }
                     // hover card
                     let over_name = rresp.hover_pos().is_some_and(|p| {
                         p.x < rr.right() - if diode_table { 226.0 } else { 150.0 }
                     });
-                    if rresp.hovered() && !over_name && self.dib.rename.is_none() {
+                    if rresp.hovered() && !over_name && !pr.hovered() && self.dib.rename.is_none() {
                         rresp.on_hover_ui_at_pointer(|ui| {
                             for &i in &idxs {
                                 let mk = &self.dib.marks[i];
@@ -1708,6 +1775,9 @@ impl super::MyApp {
             ui.ctx().copy_text(t.clone());
             self.dib_toast(format!("Copied “{t}”"), now);
         }
+        if let Some(ids) = edit_req {
+            self.dib_open_edit(&ids);
+        }
         if let Some((ids, text)) = rename_req {
             self.dib_rename(&ids, text.trim(), now);
         }
@@ -1719,6 +1789,9 @@ impl super::MyApp {
         for &i in ids {
             let m = &mut self.dib.marks[i];
             m.line = text.to_owned();
+            if m.unsaved {
+                continue; // on screen only
+            }
             match by_file.iter_mut().find(|(f, _)| *f == m.file) {
                 Some((_, v)) => v.push(m.ts_raw.clone()),
                 None => by_file.push((m.file.clone(), vec![m.ts_raw.clone()])),
@@ -2133,6 +2206,8 @@ impl super::MyApp {
         }
         self.dib_settings(&ctx, now);
         self.dib_history_window(&ctx, now);
+        self.dib_edit_box(&ctx, now);
+        self.dib_move_prompt(&ctx, now);
         self.dib_resume_prompt(&ctx, now);
         self.cal_dialogs(&ctx, now);
         // old windows still reachable from Settings
@@ -2649,7 +2724,7 @@ impl super::MyApp {
         let per = 25;
         let pages = rows.len().div_ceil(per).max(1);
         self.dib.hw.page = self.dib.hw.page.min(pages - 1);
-        let mut cols: Vec<&str> = vec!["Time"];
+        let mut cols: Vec<&str> = vec!["", "Time"];
         if !diode {
             cols.push("Mode");
         }
@@ -2662,6 +2737,7 @@ impl super::MyApp {
         }
         cols.extend(["Note", "Work order", "Device"]);
         let mut rename_req: Option<(Vec<usize>, String)> = None;
+        let mut edit_req: Option<Vec<usize>> = None;
         let avail = ui.available_height() - 34.0;
         egui::ScrollArea::vertical()
             .max_height(avail)
@@ -2687,6 +2763,7 @@ impl super::MyApp {
                                 m.ts.map(|t| t.format("%A, %b %-d").to_string())
                                     .unwrap_or_default();
                             if day != last_day {
+                                ui.label("");
                                 ui.label(
                                     RichText::new(&day)
                                         .strong()
@@ -2694,6 +2771,13 @@ impl super::MyApp {
                                 );
                                 ui.end_row();
                                 last_day = day;
+                            }
+                            if ui
+                                .small_button("✏")
+                                .on_hover_text("Edit or delete this reading")
+                                .clicked()
+                            {
+                                edit_req = Some(idxs.clone());
                             }
                             ui.label(
                                 RichText::new(
@@ -2754,7 +2838,7 @@ impl super::MyApp {
                                         let mk = &self.dib.marks[i];
                                         RichText::new(format!(
                                             "{}{}",
-                                            mk.display(),
+                                            mk.display_tagged(),
                                             if mk.is_short() { " ⚠" } else { "" }
                                         ))
                                         .monospace()
@@ -2795,11 +2879,15 @@ impl super::MyApp {
                                 .find(|n| !n.is_empty())
                                 .unwrap_or_default();
                             ui.label(RichText::new(note).color(YELLOW));
-                            ui.label(RichText::new(&m.wo).color(if job::is_misc_id(&m.wo) {
-                                super::job_ui::MISC_BLUE
+                            if m.unsaved {
+                                ui.label(RichText::new("unsaved").italics().color(DIM));
                             } else {
-                                YELLOW
-                            }));
+                                ui.label(RichText::new(&m.wo).color(if job::is_misc_id(&m.wo) {
+                                    super::job_ui::MISC_BLUE
+                                } else {
+                                    YELLOW
+                                }));
+                            }
                             ui.label(&m.device);
                             ui.end_row();
                         }
@@ -2834,6 +2922,9 @@ impl super::MyApp {
                 }
             });
         });
+        if let Some(ids) = edit_req {
+            self.dib_open_edit(&ids);
+        }
         if let Some((ids, t)) = rename_req {
             self.dib_rename(&ids, t.trim(), now);
         }
@@ -3089,4 +3180,411 @@ fn play_saved_sound() {
         });
         let _ = tx.lock().unwrap().send(());
     }
+}
+
+// ------------------------------------------- edit / delete / move unsaved marks
+
+impl super::MyApp {
+    fn mark_index(&self, key: &(String, String)) -> Option<usize> {
+        self.dib
+            .marks
+            .iter()
+            .position(|m| m.ts_raw == key.0 && m.wo == key.1)
+    }
+
+    /// Open the edit box for these readings (one, or a diode pair).
+    pub(super) fn dib_open_edit(&mut self, ids: &[usize]) {
+        let keys: Vec<(String, String)> = ids
+            .iter()
+            .filter_map(|&i| self.dib.marks.get(i))
+            .map(|m| (m.ts_raw.clone(), m.wo.clone()))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.dib.rename = None;
+        let mut b = EditBox {
+            keys,
+            pick: 0,
+            value: String::new(),
+            orig_value: String::new(),
+            unit: String::new(),
+            factor: 1.0,
+            line: String::new(),
+            note: String::new(),
+            confirm_delete: false,
+            error: String::new(),
+        };
+        self.dib_edit_load(&mut b);
+        self.dib.edit = Some(b);
+    }
+
+    fn dib_edit_load(&self, b: &mut EditBox) {
+        let Some(m) = b
+            .keys
+            .get(b.pick)
+            .and_then(|k| self.mark_index(k))
+            .map(|i| &self.dib.marks[i])
+        else {
+            return;
+        };
+        let (num, unit, factor) = history::shown_parts(m);
+        b.value = if m.is_ol() { "OL".into() } else { num };
+        b.orig_value = b.value.clone();
+        b.unit = unit;
+        b.factor = factor;
+        b.line = m.line.clone();
+        b.note = m.note.clone();
+        b.confirm_delete = false;
+        b.error.clear();
+    }
+
+    /// The edit box (drawn over everything, also over the History window).
+    pub(super) fn dib_edit_box(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(mut b) = self.dib.edit.take() else {
+            return;
+        };
+        let Some(i) = b.keys.get(b.pick).and_then(|k| self.mark_index(k)) else {
+            return; // the reading is gone (reloaded or deleted)
+        };
+        let m = self.dib.marks[i].clone();
+        let mut close = false;
+        let mut apply: Option<history::Change> = None;
+        let mut repick: Option<usize> = None;
+        let mut typed_enter = false;
+        egui::Modal::new(egui::Id::new("mark_edit")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.horizontal(|ui| {
+                pill(ui, &m.mode);
+                ui.label(
+                    RichText::new(
+                        m.ts.map(|t| t.format("%a, %b %-d · %-I:%M:%S %p").to_string())
+                            .unwrap_or_default(),
+                    )
+                    .color(DIM),
+                );
+                if m.unsaved {
+                    ui.label(RichText::new("unsaved").small().color(YELLOW));
+                }
+            });
+            if b.keys.len() > 1 {
+                ui.horizontal(|ui| {
+                    for (k, key) in b.keys.iter().enumerate() {
+                        let name = self
+                            .mark_index(key)
+                            .map(|j| self.dib.marks[j].diode_type.clone())
+                            .unwrap_or_default();
+                        if ui
+                            .add(egui::Button::new(name).selected(k == b.pick))
+                            .clicked()
+                            && k != b.pick
+                        {
+                            repick = Some(k);
+                        }
+                    }
+                });
+            }
+            ui.add_space(6.0);
+            if b.confirm_delete {
+                ui.label(RichText::new("Delete this reading?").size(17.0).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        m.display_tagged(),
+                        if m.line.is_empty() {
+                            "no line name"
+                        } else {
+                            &m.line
+                        }
+                    ))
+                    .monospace(),
+                );
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new("Delete").fill(Color32::from_rgb(0x8a, 0x1f, 0x1f)))
+                        .clicked()
+                    {
+                        apply = Some(history::Change::Delete);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        b.confirm_delete = false;
+                    }
+                });
+                return;
+            }
+            egui::Grid::new("mark_edit_grid")
+                .num_columns(2)
+                .spacing([10.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Value");
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut b.value)
+                                .desired_width(140.0)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        typed_enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        ui.label(&b.unit);
+                    });
+                    ui.end_row();
+                    ui.label("Line");
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut b.line)
+                            .hint_text("line name…")
+                            .desired_width(240.0),
+                    );
+                    typed_enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.end_row();
+                    ui.label("Note");
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut b.note)
+                            .hint_text("optional")
+                            .desired_width(240.0),
+                    );
+                    typed_enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.end_row();
+                });
+            if !m.edited.is_empty() {
+                ui.label(
+                    RichText::new(format!("Edited · {}", m.edited))
+                        .small()
+                        .color(DIM),
+                );
+            }
+            if !b.error.is_empty() {
+                ui.label(RichText::new(&b.error).color(RED));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("🗑 Delete").clicked() {
+                    b.confirm_delete = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new("Save").fill(BLUE_BTN)).clicked() || typed_enter {
+                        match self.dib_edit_parse(&m, &b) {
+                            Ok(c) => apply = Some(c),
+                            Err(e) => b.error = e,
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if ui_escape(ctx) {
+            if b.confirm_delete {
+                b.confirm_delete = false;
+            } else {
+                close = true;
+            }
+        }
+        if let Some(k) = repick {
+            b.pick = k;
+            self.dib_edit_load(&mut b);
+        }
+        if let Some(c) = apply {
+            self.dib_apply_change(i, &c, now);
+            close = true;
+        }
+        if !close {
+            self.dib.edit = Some(b);
+        }
+    }
+
+    /// The typed value and texts as a change (value in the unit shown).
+    fn dib_edit_parse(&self, m: &Mark, b: &EditBox) -> Result<history::Change, String> {
+        if b.value.trim() == b.orig_value.trim() {
+            // value not touched: keep the exact reading (the box shows it rounded)
+            return Ok(history::Change::Edit {
+                value: m.value,
+                shown: m.shown.clone(),
+                line: b.line.trim().to_owned(),
+                note: b.note.trim().to_owned(),
+                edited: m.edited.clone(),
+            });
+        }
+        let t = b.value.trim().replace(',', ".");
+        let (value, num_txt) = if t.eq_ignore_ascii_case("ol") {
+            (9.9e37, String::new())
+        } else {
+            match t.parse::<f64>() {
+                Ok(n) if n.is_finite() => (n * b.factor, t.clone()),
+                _ => return Err("Type a number, or OL".into()),
+            }
+        };
+        let changed = !(value == m.value
+            || (m.is_ol() && value >= 1e9)
+            || ((value - m.value).abs() <= 1e-12 * m.value.abs().max(1e-12)));
+        let shown = if !changed {
+            m.shown.clone()
+        } else if value >= 1e9 {
+            "OVERLOAD".into()
+        } else if m.is_diode() {
+            format!("{value} V")
+        } else {
+            format!("{num_txt} {}", b.unit).trim().to_owned()
+        };
+        let edited = if changed && m.edited.is_empty() {
+            format!("was {}", m.display())
+        } else {
+            m.edited.clone()
+        };
+        Ok(history::Change::Edit {
+            value: if changed { value } else { m.value },
+            shown,
+            line: b.line.trim().to_owned(),
+            note: b.note.trim().to_owned(),
+            edited,
+        })
+    }
+
+    /// Edit or delete mark `i` on screen and in its file.
+    fn dib_apply_change(&mut self, i: usize, c: &history::Change, now: f64) {
+        let m = self.dib.marks[i].clone();
+        if !m.unsaved {
+            // the open file must be closed before rewriting it
+            self.job_ui.recorder.close();
+            if !matches!(history::change_mark(&m.file, &m.ts_raw, c), Ok(n) if n > 0) {
+                self.dib_reload_marks();
+                self.dib_toast(
+                    "⚠ Could not change the reading in its file (open in Excel?)",
+                    now,
+                );
+                return;
+            }
+        }
+        match c {
+            history::Change::Delete => {
+                self.dib.marks.remove(i);
+                self.dib_toast("Reading deleted", now);
+            }
+            history::Change::Edit {
+                value,
+                shown,
+                line,
+                note,
+                edited,
+            } => {
+                let mk = &mut self.dib.marks[i];
+                mk.value = *value;
+                mk.shown = shown.clone();
+                mk.line = line.clone();
+                mk.note = note.clone();
+                mk.edited = edited.clone();
+                self.dib_toast("Reading updated", now);
+            }
+        }
+    }
+
+    /// Unsaved marks (taken with no job) and the prompt to move them into
+    /// the job that was just opened.
+    pub(super) fn dib_move_prompt(&mut self, ctx: &egui::Context, now: f64) {
+        // Temp mode records to the calibration file: ask once back on a meter mode
+        if !self.dib.move_ask
+            || self.job_ui.editing
+            || self.dib.resume_prompt
+            || self.metermode == MeterMode::Temp
+        {
+            return;
+        }
+        let n = self.dib.marks.iter().filter(|m| m.unsaved).count();
+        if n == 0 || !self.job_saves() || self.job.wo.is_empty() {
+            self.dib.move_ask = false;
+            return;
+        }
+        let wo = self.job.wo.clone();
+        let mut answer: Option<bool> = None;
+        egui::Modal::new(egui::Id::new("move_unsaved")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(
+                RichText::new(format!(
+                    "Move {n} unsaved reading{} into {wo}?",
+                    if n == 1 { "" } else { "s" }
+                ))
+                .size(17.0)
+                .strong()
+                .color(YELLOW),
+            );
+            ui.label(
+                RichText::new("They were marked with no job open. Move saves them in this job's file with their own times; Leave keeps them unsaved until you close RailMeter.")
+                    .small()
+                    .color(DIM),
+            );
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // no Enter here: the Enter that finished typing the job would answer it
+                if ui.add(egui::Button::new("Move").fill(BLUE_BTN)).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Leave").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if ui_escape(ctx) {
+            answer = Some(false);
+        }
+        match answer {
+            Some(true) => {
+                self.dib.move_ask = false;
+                self.dib_move_unsaved(now);
+            }
+            Some(false) => self.dib.move_ask = false,
+            None => {}
+        }
+    }
+
+    fn dib_move_unsaved(&mut self, now: f64) {
+        if self.metermode == MeterMode::Temp {
+            return; // job_csv_path is the calibration file in Temp
+        }
+        let path = self.job_csv_path();
+        let (wo, dev) = (self.job.wo.clone(), self.job.device.clone());
+        let recs: Vec<super::store::Rec> = self
+            .dib
+            .marks
+            .iter()
+            .filter(|m| m.unsaved)
+            .map(|m| super::store::Rec {
+                ts: m.ts,
+                ts_raw: m.ts_raw.clone(),
+                kind: "mark".into(),
+                mode: m.mode.clone(),
+                value: m.value,
+                unit: m.unit.clone(),
+                shown: m.shown.clone(),
+                line: m.line.clone(),
+                note: m.note.clone(),
+                diode_type: m.diode_type.clone(),
+                wo: wo.clone(),
+                device: dev.clone(),
+                edited: m.edited.clone(),
+            })
+            .collect();
+        let n = recs.len();
+        if let Err(e) = self.job_ui.recorder.add_rows(&path, recs) {
+            self.dib_toast(format!("⚠ Could not move the readings: {e}"), now);
+            return;
+        }
+        for m in self.dib.marks.iter_mut().filter(|m| m.unsaved) {
+            m.unsaved = false;
+            m.wo = wo.clone();
+            m.device = dev.clone();
+            m.file = path.clone();
+        }
+        self.job_ui.saved = false;
+        self.dib_toast(
+            format!(
+                "Moved {n} reading{} into {wo}",
+                if n == 1 { "" } else { "s" }
+            ),
+            now,
+        );
+    }
+}
+
+fn ui_escape(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(Key::Escape))
 }

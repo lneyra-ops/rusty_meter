@@ -145,6 +145,9 @@ impl super::MyApp {
         let same_job = wo == self.job.wo && !wo.is_empty();
         self.job.wo = wo;
         self.job.device = device;
+        if changed && !self.job.wo.is_empty() && self.dib.marks.iter().any(|m| m.unsaved) {
+            self.dib.move_ask = true;
+        }
         if changed {
             self.job_ui.saved = false;
             if self.dib.init_done {
