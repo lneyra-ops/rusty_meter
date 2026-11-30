@@ -7,6 +7,13 @@ use tokio::sync::{mpsc, oneshot};
 use crate::multimeter::MeterMode;
 use crate::victor_fs9922::{self, VICTOR_PRODUCT_ID, VICTOR_VENDOR_ID};
 
+const MAX_READ_ERRORS: u32 = 3;
+
+/// Clamp the user poll interval (ms) to a sane range for sleeps/timeouts.
+fn clamp_poll_interval(interval: u64) -> u64 {
+    interval.clamp(50, 5000)
+}
+
 fn enumerate_victor_hid() -> Result<Vec<(String, String)>, String> {
     let api = HidApi::new().map_err(|err| err.to_string())?;
     let mut devices = Vec::new();
@@ -108,6 +115,7 @@ impl super::MyApp {
             let mut readbuf = [0u8; 64];
             let mut shutting_down = false;
             let mut last_mode = None::<MeterMode>;
+            let mut consecutive_errors = 0u32;
 
             loop {
                 if shutdown_rx.try_recv().is_ok() {
@@ -117,12 +125,16 @@ impl super::MyApp {
                     break;
                 }
 
-                let interval = *poll_interval_shared.lock().unwrap();
-                let timeout_ms = interval.max(50) as i32;
+                let interval = clamp_poll_interval(*poll_interval_shared.lock().unwrap());
+                let timeout_ms = interval as i32;
 
                 match device.read_timeout(&mut readbuf, timeout_ms) {
-                    Ok(0) => continue,
+                    Ok(0) => {
+                        consecutive_errors = 0;
+                        continue;
+                    }
                     Ok(len) => {
+                        consecutive_errors = 0;
                         if *value_debug_shared.lock().unwrap() {
                             println!("Victor HID received {} bytes", len);
                         }
@@ -141,6 +153,12 @@ impl super::MyApp {
                         if *value_debug_shared.lock().unwrap() {
                             println!("Victor HID read error: {}", e);
                         }
+                        consecutive_errors += 1;
+                        if consecutive_errors >= MAX_READ_ERRORS {
+                            // Device unplugged: exit so the dropped sender
+                            // tells the UI the meter is gone.
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(interval));
                     }
                 }
@@ -150,5 +168,17 @@ impl super::MyApp {
                 println!("Victor HID task shutting down");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_interval_is_clamped() {
+        assert_eq!(clamp_poll_interval(0), 50);
+        assert_eq!(clamp_poll_interval(200), 200);
+        assert_eq!(clamp_poll_interval(u64::MAX), 5000);
     }
 }

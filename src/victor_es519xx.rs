@@ -293,7 +293,9 @@ fn mode_and_unit(flags: &Es519xxFlags, exp: i32) -> Option<(MeterMode, &'static 
     }
     if flags.is_resistance {
         // Range exponent → unit annunciator on the meter (for auto-scale off display).
-        let unit = if exp >= 6 {
+        // EXPONENTS_RES (full scale = 22000 counts * 10^exp): exp 2 = 2.2 MΩ,
+        // exp 3 = 22 MΩ, exp 4 = 220 MΩ. Table max is 4, so the old `>= 6` never hit.
+        let unit = if exp >= 2 {
             "MOhm"
         } else if exp >= 1 {
             "kOhm"
@@ -478,8 +480,8 @@ mod tests {
     }
 
     #[test]
-    fn resistance_range_selects_kohm_unit() {
-        // RES range index 5 → exp +3; digits 00047 → 47_000 Ω SI, unit kOhm.
+    fn resistance_22mohm_range_selects_mohm_unit() {
+        // RES range index 5 (22 MΩ range) → exp +3; digits 00047 → 47_000 Ω SI.
         let reading = parse_packet(&frame("5000473000:3\r\n")).unwrap();
         assert!(
             (reading.value - 47_000.0).abs() < 1e-6,
@@ -487,8 +489,8 @@ mod tests {
             reading.value
         );
         assert_eq!(reading.mode, MeterMode::Res);
-        assert_eq!(reading.unit, "kOhm");
-        assert!((si_to_meter_unit(reading.value, "kOhm") - 47.0).abs() < 1e-9);
+        assert_eq!(reading.unit, "MOhm");
+        assert!((si_to_meter_unit(reading.value, "MOhm") - 0.047).abs() < 1e-9);
     }
 
     #[test]

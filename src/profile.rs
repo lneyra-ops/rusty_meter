@@ -111,7 +111,7 @@ pub fn used_agent_ports() -> Vec<u16> {
 /// Persisted app state from the Default profile, if that file can be read.
 pub fn default_profile_app_ron() -> Option<String> {
     let root = data_root()?;
-    let text = fs::read_to_string(root.join(directory_name(DEFAULT_SLUG)).join("app.ron")).ok()?;
+    let text = fs::read_to_string(slug_dir(root.as_path(), DEFAULT_SLUG).join("app.ron")).ok()?;
     app_value_from_storage(&text)
 }
 
@@ -173,7 +173,7 @@ fn acquire_named(name: &str) -> Result<(), String> {
 
 fn acquire_slug(slug: &str) -> Result<(), String> {
     let root = data_root().ok_or("could not find the settings folder")?;
-    let dir = root.join(directory_name(slug));
+    let dir = slug_dir(&root, slug);
     fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let file = OpenOptions::new()
         .read(true)
@@ -188,8 +188,29 @@ fn acquire_slug(slug: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Folder that holds one folder per profile. eframe stores a profile in
+/// `<root>/<app id>` on Linux/macOS but `<root>/<app id>/data` on Windows.
 fn data_root() -> Option<PathBuf> {
-    eframe::storage_dir("RustyMeter").and_then(|dir| dir.parent().map(Path::to_path_buf))
+    let dir = eframe::storage_dir("RustyMeter")?;
+    let dir = if DATA_SUB.is_empty() {
+        dir
+    } else {
+        dir.parent()?.to_path_buf()
+    };
+    dir.parent().map(Path::to_path_buf)
+}
+
+/// eframe's extra folder level inside a profile folder (Windows only).
+const DATA_SUB: &str = if cfg!(windows) { "data" } else { "" };
+
+/// Where eframe keeps `app.ron` for this profile (and our name/lock files).
+fn slug_dir(root: &Path, slug: &str) -> PathBuf {
+    let dir = root.join(directory_name(slug));
+    if DATA_SUB.is_empty() {
+        dir
+    } else {
+        dir.join(DATA_SUB)
+    }
 }
 
 fn app_id_for_slug(slug: &str) -> String {
@@ -246,11 +267,24 @@ fn list_profiles_in(root: &Path) -> Vec<ListedProfile> {
         if !file_type.is_dir() {
             continue;
         }
-        let Some(slug) = slug_from_directory(&entry.file_name().to_string_lossy()) else {
+        let folder = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        // Leftover settings of a closed profile-picker window: remove it.
+        if let Some(pid) = folder.strip_prefix("rustymeter-unsaved-") {
+            if pid != std::process::id().to_string() {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+            continue;
+        }
+        let Some(slug) = slug_from_directory(&folder) else {
             continue;
         };
-        let dir = entry.path();
+        let dir = if DATA_SUB.is_empty() {
+            entry.path()
+        } else {
+            entry.path().join(DATA_SUB)
+        };
         let name = fs::read_to_string(dir.join("name.txt"))
+            .or_else(|_| fs::read_to_string(entry.path().join("name.txt")))
             .ok()
             .map(|text| text.trim().to_owned())
             .filter(|text| !text.is_empty())
@@ -317,7 +351,7 @@ fn write_new_profile_in(root: &Path, name: &str, app_ron: &str) -> Result<(), St
     if slug == DEFAULT_SLUG {
         return Err("Default already exists.".into());
     }
-    let dir = root.join(directory_name(&slug));
+    let dir = slug_dir(root, &slug);
     if dir.join("app.ron").exists() || dir.join("name.txt").exists() {
         return Err("A profile with that name already exists.".into());
     }
@@ -338,7 +372,7 @@ fn delete_profile_in(root: &Path, name: &str) -> Result<(), String> {
     if slug == DEFAULT_SLUG {
         return Err("Default stays. Other windows copy it when they open.".into());
     }
-    let dir = root.join(directory_name(&slug));
+    let dir = slug_dir(root, &slug);
     if !dir.is_dir() {
         return Err("That profile is already gone.".into());
     }
@@ -352,7 +386,9 @@ fn delete_profile_in(root: &Path, name: &str) -> Result<(), String> {
     if lock.try_lock().is_err() {
         return Err(format!("{name} is open in another window."));
     }
-    fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+    drop(lock);
+    // Remove the whole profile folder (on Windows the data folder's parent).
+    fs::remove_dir_all(root.join(directory_name(&slug))).map_err(|err| err.to_string())?;
     Ok(())
 }
 
@@ -361,7 +397,7 @@ fn used_agent_ports_in(root: &Path) -> Vec<u16> {
         .into_iter()
         .filter_map(|profile| {
             let slug = slug_for(&profile.name).ok()?;
-            let text = fs::read_to_string(root.join(directory_name(&slug)).join("app.ron")).ok()?;
+            let text = fs::read_to_string(slug_dir(root, &slug).join("app.ron")).ok()?;
             agent_port_in_text(&text)
         })
         .collect()

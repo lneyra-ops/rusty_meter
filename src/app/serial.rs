@@ -64,6 +64,9 @@ struct Session {
     idn_since: Option<Instant>,
     retry_idn: bool,
     idn_tries_left: u8,
+    /// Last time the meter sent a reply we understood. Silence for
+    /// `NO_REPLY_LIMIT` means the cable was pulled or the meter is off.
+    last_good: Instant,
     awaiting_meas: bool,
     meas_since: Option<Instant>,
     /// `Some` = a GUI sync is in progress (status queries only).
@@ -100,6 +103,7 @@ impl Session {
             idn_since: None,
             retry_idn: true,
             idn_tries_left: 5,
+            last_good: Instant::now(),
             awaiting_meas: false,
             meas_since: None,
             in_status_cycle: false,
@@ -307,6 +311,11 @@ fn schedule_psu_queries(
     }
 }
 
+/// Silence this long after connecting or between replies = meter gone.
+const NO_REPLY_LIMIT: Duration = Duration::from_secs(10);
+/// Longest partial reply kept while waiting for a newline.
+const MAX_LINE_BUF: usize = 64 * 1024;
+
 fn write_cmd(serial: &mut SerialStream, cmd: &str, debug: bool) -> bool {
     if debug {
         println!("Sending: {:?}", cmd);
@@ -407,6 +416,7 @@ impl super::MyApp {
             let mut line_buf = String::new();
             let mut command_queue: VecDeque<String> = VecDeque::new();
             let mut shutting_down = false;
+            let mut port_lost = false;
             let mut session = Session::new(curr_mode);
 
             if *value_debug_shared.lock().unwrap() {
@@ -426,6 +436,8 @@ impl super::MyApp {
                             println!("Shutdown signal received, processing remaining queue: {:?}", command_queue);
                         }
                         shutting_down = true;
+                        // Leftover queries would block the release commands below.
+                        command_queue.retain(|c| !scpi_macro::is_query(c));
                         session.awaiting_meas = false;
                         session.in_status_cycle = false;
                         session.status = None;
@@ -478,6 +490,11 @@ impl super::MyApp {
                                         }
                                         loop {
                                             match serial.read(&mut readbuf) {
+                                                // 0 bytes on a readable port = the port is gone (USB pulled).
+                                                Ok(0) => {
+                                                    port_lost = true;
+                                                    break;
+                                                }
                                                 Ok(count) => {
                                                     let chunk = String::from_utf8_lossy(
                                                         &readbuf[..count],
@@ -486,6 +503,10 @@ impl super::MyApp {
                                                         println!("Received: {:?}", chunk);
                                                     }
                                                     line_buf.push_str(&chunk);
+                                                    // Noise / wrong baud with no newline: don't grow forever.
+                                                    if line_buf.len() > MAX_LINE_BUF {
+                                                        line_buf.clear();
+                                                    }
                                                     while let Some(line) = take_scpi_line(&mut line_buf) {
                                                         let trimmed = line.trim();
                                                         if trimmed.is_empty() {
@@ -501,6 +522,10 @@ impl super::MyApp {
                                                             &tx_psu,
                                                             debug,
                                                         ).await;
+                                                        // Waiting on a busy UI isn't meter silence.
+                                                        if session.scpimode != ScpiMode::Idn {
+                                                            session.last_good = Instant::now();
+                                                        }
                                                     }
                                                 }
                                                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -512,6 +537,9 @@ impl super::MyApp {
                                                 Err(e) => {
                                                     if debug {
                                                         println!("Serial read error: {}", e);
+                                                    }
+                                                    if e.kind() != io::ErrorKind::Interrupted {
+                                                        port_lost = true;
                                                     }
                                                     break;
                                                 }
@@ -528,6 +556,12 @@ impl super::MyApp {
                         }
 
                         on_timeouts(&mut session, &tx_status, &tx_psu, debug).await;
+                        if session.last_good.elapsed() >= NO_REPLY_LIMIT {
+                            if debug {
+                                println!("No reply from the meter for {NO_REPLY_LIMIT:?}: giving up");
+                            }
+                            port_lost = true;
+                        }
 
                         // PSU: one SET per poll tick so the user's interval
                         // spaces `VOLT`/`CURR`/`OUTP`. A burst in one tick only
@@ -607,12 +641,26 @@ impl super::MyApp {
                     } => {}
                 }
 
+                if port_lost && !shutting_down {
+                    // Ending the task drops the data channel: the UI sees that
+                    // and shows the meter as disconnected.
+                    break;
+                }
                 if shutting_down {
                     let debug = *value_debug_shared.lock().unwrap();
                     while let Ok(cmd) = rx_cmd.try_recv() {
                         command_queue.push_back(cmd);
                     }
-                    let _ = drain_sets(&mut serial, &mut command_queue, debug, usize::MAX);
+                    // Windows serial writes can report WouldBlock until the
+                    // previous one finishes: retry briefly so SYST:LOC and *RST
+                    // are really sent.
+                    for _ in 0..40 {
+                        drain_sets(&mut serial, &mut command_queue, debug, usize::MAX);
+                        if command_queue.iter().all(|c| scpi_macro::is_query(c)) {
+                            break;
+                        }
+                        let _ = poll.poll(&mut events, Some(Duration::from_millis(10)));
+                    }
                     if debug {
                         println!("Shutdown flush done, leftover queue: {:?}", command_queue);
                     }
@@ -648,6 +696,9 @@ async fn handle_line(
     };
     let class = scpi_macro::classify_status_reply(unquoted, waiting);
 
+    if session.scpimode != ScpiMode::Idn && !session.awaiting_idn {
+        session.last_good = Instant::now();
+    }
     if session.scpimode == ScpiMode::Idn || session.awaiting_idn {
         if !scpi_macro::looks_like_idn(trimmed) {
             if debug {
@@ -661,6 +712,7 @@ async fn handle_line(
             }
             return;
         }
+        session.last_good = Instant::now();
         let mut device = device_shared.lock().unwrap();
         *device = trimmed.to_owned();
         session.scpimode = ScpiMode::Meas;

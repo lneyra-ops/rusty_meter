@@ -123,6 +123,12 @@ pub fn read_marks(path: &Path) -> Vec<Mark> {
 /// Change the line name of the rows with these timestamps in `file`.
 /// Writes a new copy next to it, then swaps it in.
 pub fn rename_line(file: &Path, ts_list: &[String], new_line: &str) -> std::io::Result<usize> {
+    if !file.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("file not found: {}", file.display()),
+        ));
+    }
     let mut rows = super::store::read_file(file);
     let mut changed = 0;
     for r in rows.iter_mut() {
@@ -237,6 +243,14 @@ pub fn mixed_rows(marks: &[Mark], ids: &[usize]) -> Vec<Disp> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rename_line_missing_file_is_err() {
+        let p = std::env::temp_dir()
+            .join("rm_no_such_dir_xyz")
+            .join("A_2026-11-28.xlsx");
+        assert!(super::rename_line(&p, &["x".into()], "L").is_err());
+    }
+
     #[test]
     fn mixed_rows_pairs_many_quickly() {
         let mk = |line: &str, direct: bool, mode: &str| Mark {

@@ -13,6 +13,7 @@
 //! - <https://sigrok.org/wiki/Victor_protocol>
 //! - libsigrok `serial_hid_victor.c` and `fs9922.c`
 
+use crate::helpers::METER_OVERLOAD_VALUE;
 use crate::multimeter::MeterMode;
 
 pub const VICTOR_VENDOR_ID: u16 = 0x1244;
@@ -234,8 +235,11 @@ fn mode_from_flags(flags: &Fs9922Flags) -> Option<(MeterMode, &'static str)> {
     if flags.is_hertz {
         return Some((MeterMode::Freq, "Hz"));
     }
-    if flags.is_celsius || flags.is_fahrenheit {
+    if flags.is_celsius {
         return Some((MeterMode::Temp, "°C"));
+    }
+    if flags.is_fahrenheit {
+        return Some((MeterMode::Temp, "°F"));
     }
     None
 }
@@ -255,7 +259,10 @@ pub fn parse_packet(buf: &[u8; PACKET_LEN]) -> Option<VictorReading> {
     value = apply_multipliers(value, exponent, &flags);
 
     if flags.is_beep {
-        value = if value.is_infinite() { 0.0 } else { 1.0 };
+        // Open circuit -> overload sentinel (UI shows OL); closed -> real ohms.
+        if value.is_infinite() {
+            value = METER_OVERLOAD_VALUE;
+        }
     }
 
     let (mode, unit) = mode_from_flags(&flags)?;
@@ -338,5 +345,48 @@ mod tests {
         assert!((reading.value - 123.4).abs() < f64::EPSILON);
         assert_eq!(reading.mode, MeterMode::Vdc);
         assert_eq!(reading.unit, "VDC");
+    }
+
+    fn base_pkt() -> [u8; PACKET_LEN] {
+        let mut pkt = [0u8; PACKET_LEN];
+        pkt[0] = b'+';
+        pkt[12] = b'\r';
+        pkt[13] = b'\n';
+        pkt
+    }
+
+    #[test]
+    fn fahrenheit_packet_is_labelled_f() {
+        let mut pkt = base_pkt();
+        pkt[1..5].copy_from_slice(b"0723");
+        pkt[6] = b'4';
+        pkt[10] = 1 << 0;
+        let r = parse_packet(&pkt).unwrap();
+        assert_eq!(r.mode, MeterMode::Temp);
+        assert_eq!(r.unit, "°F");
+        let mut pkt = base_pkt();
+        pkt[1..5].copy_from_slice(b"0723");
+        pkt[6] = b'4';
+        pkt[10] = 1 << 1;
+        assert_eq!(parse_packet(&pkt).unwrap().unit, "°C");
+    }
+
+    #[test]
+    fn continuity_open_is_overload_closed_is_ohms() {
+        let mut open = base_pkt();
+        open[1..5].copy_from_slice(b"?0:?");
+        open[9] = 1 << 3;
+        open[10] = 1 << 5;
+        let r = parse_packet(&open).unwrap();
+        assert_eq!(r.mode, MeterMode::Cont);
+        assert_eq!(r.value, METER_OVERLOAD_VALUE);
+
+        let mut closed = base_pkt();
+        closed[1..5].copy_from_slice(b"0012");
+        closed[6] = b'4'; // 1.2 ohm
+        closed[9] = 1 << 3;
+        closed[10] = 1 << 5;
+        let r = parse_packet(&closed).unwrap();
+        assert!((r.value - 1.2).abs() < 1e-9);
     }
 }

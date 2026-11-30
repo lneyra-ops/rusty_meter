@@ -60,6 +60,11 @@ impl PsuModel {
         self.i_max * PROT_HEADROOM
     }
 
+    /// True for the fallback row: the real SKU (and so its V/I limits) is not known.
+    pub fn is_unknown(self) -> bool {
+        self.idn_model == Self::UNKNOWN.idn_model && self.brand == Self::UNKNOWN.brand
+    }
+
     /// Used when IDN matches SPE/Kiprim but the exact SKU is not in the table yet.
     pub const UNKNOWN: Self = Self {
         idn_model: "PSU",
@@ -448,5 +453,11 @@ mod tests {
         );
         assert!((live.set_i - 0.3).abs() < f32::EPSILON);
         assert!((live.set_v - 12.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn unknown_model_is_flagged() {
+        assert!(PsuModel::UNKNOWN.is_unknown());
+        assert!(!model_from_idn("SPE,DC620S,1,1").is_unknown() || lookup_model("DC620S").is_none());
     }
 }

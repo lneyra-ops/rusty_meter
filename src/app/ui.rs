@@ -655,35 +655,49 @@ impl super::MyApp {
                         ui.separator();
                     }
                     ui.label("Connection:");
-                    egui::ComboBox::from_id_salt("connection_type")
-                        .selected_text(match self.connection_type {
-                            super::ConnectionType::ScpiSerial => "SCPI Serial (OWON)",
-                            super::ConnectionType::VictorHid => "Victor USB HID (86B/C/D)",
-                            super::ConnectionType::Victor86bcdSerial => "Victor Serial (86B/C/D)",
-                            super::ConnectionType::Victor86eSerial => "Victor Serial (86E)",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.connection_type,
-                                super::ConnectionType::ScpiSerial,
-                                "SCPI Serial (OWON)",
-                            );
-                            ui.selectable_value(
-                                &mut self.connection_type,
-                                super::ConnectionType::VictorHid,
-                                "Victor USB HID (86B/C/D)",
-                            );
-                            ui.selectable_value(
-                                &mut self.connection_type,
-                                super::ConnectionType::Victor86bcdSerial,
-                                "Victor Serial (86B/C/D)",
-                            );
-                            ui.selectable_value(
-                                &mut self.connection_type,
-                                super::ConnectionType::Victor86eSerial,
-                                "Victor Serial (86E)",
-                            );
-                        });
+                    // Can't switch type while connected: the old task would keep running.
+                    let locked = self.connection_state != super::ConnectionState::Disconnected;
+                    ui.add_enabled_ui(!locked, |ui| {
+                        egui::ComboBox::from_id_salt("connection_type")
+                            .selected_text(match self.connection_type {
+                                super::ConnectionType::ScpiSerial => "SCPI Serial (OWON)",
+                                super::ConnectionType::VictorHid => "Victor USB HID (86B/C/D)",
+                                super::ConnectionType::Victor86bcdSerial => {
+                                    "Victor Serial (86B/C/D)"
+                                }
+                                super::ConnectionType::Victor86eSerial => "Victor Serial (86E)",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.connection_type,
+                                    super::ConnectionType::ScpiSerial,
+                                    "SCPI Serial (OWON)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.connection_type,
+                                    super::ConnectionType::VictorHid,
+                                    "Victor USB HID (86B/C/D)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.connection_type,
+                                    super::ConnectionType::Victor86bcdSerial,
+                                    "Victor Serial (86B/C/D)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.connection_type,
+                                    super::ConnectionType::Victor86eSerial,
+                                    "Victor Serial (86E)",
+                                );
+                            });
+                    });
+                    if !locked
+                        && ui
+                            .small_button("⟳")
+                            .on_hover_text("Refresh port list")
+                            .clicked()
+                    {
+                        self.refresh_serial_ports();
+                    }
                 }
 
                 match self.connection_type {
@@ -915,11 +929,7 @@ impl super::MyApp {
 
         // On startup, handle certain items once
         if !self.is_init {
-            if let Ok(ports) = mio_serial::available_ports() {
-                for p in ports {
-                    self.portlist.push_front(p.port_name);
-                }
-            }
+            self.refresh_serial_ports();
             #[cfg(not(target_arch = "wasm32"))]
             self.refresh_hid_devices();
             // Apply initial sampling rate
@@ -950,18 +960,27 @@ impl super::MyApp {
         #[cfg(not(target_arch = "wasm32"))]
         if self.connection_type == super::ConnectionType::Victor86bcdSerial {
             if let Some(rx) = &mut self.victor_86bcd_rx {
-                while let Ok(update) = rx.try_recv() {
+                loop {
+                    let update = match rx.try_recv() {
+                        Ok(u) => u,
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            self.meter_lost = true;
+                            break;
+                        }
+                    };
                     self.victor_lcd_display = update.display;
                     if let Some(v) = update.value {
                         self.curr_meas = v;
+                        self.last_sample_time = ui.ctx().input(|i| i.time);
                     }
                     if update.mode != self.metermode {
                         self.metermode = update.mode;
                         self.curr_unit = update.unit;
-                        self.values = VecDeque::with_capacity(self.mem_depth);
-                        self.psu_curr_trace = VecDeque::with_capacity(self.mem_depth);
-                        self.psu_power_trace = VecDeque::with_capacity(self.mem_depth);
-                        self.hist_values = VecDeque::with_capacity(self.hist_mem_depth);
+                        self.values = VecDeque::new();
+                        self.psu_curr_trace = VecDeque::new();
+                        self.psu_power_trace = VecDeque::new();
+                        self.hist_values = VecDeque::new();
                         self.rangecmd = None;
                         self.curr_range = 0;
                         if self.value_debug {
@@ -982,11 +1001,46 @@ impl super::MyApp {
 
         if poll_serial_rx {
             if let Some(ref mut rx) = self.serial_rx {
-                while let Ok(meas_opt) = rx.try_recv() {
-                    if let Some(meas) = meas_opt {
-                        self.curr_meas = meas;
+                loop {
+                    match rx.try_recv() {
+                        Ok(Some(meas)) => {
+                            self.curr_meas = meas;
+                            self.last_sample_time = ui.ctx().input(|i| i.time);
+                        }
+                        Ok(None) => {}
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            self.meter_lost = true;
+                            break;
+                        }
                     }
                 }
+            }
+        }
+
+        self.flush_cmd_backlog();
+
+        // The meter task ended by itself: cable pulled, meter off or not answering.
+        if self.meter_lost {
+            self.meter_lost = false;
+            if self.connection_state == super::ConnectionState::Connected {
+                self.disconnect();
+                self.connection_error =
+                    Some("Meter lost – check the USB cable and power, then Connect".to_owned());
+                self.dib.toast_pending = Some("⚠ Meter disconnected – readings stopped".to_owned());
+            }
+        }
+        // No new reading for 3 s: show "no reading" instead of a frozen value,
+        // so a stale number is never graphed, recorded or marked.
+        if self.connection_state == super::ConnectionState::Connected && !self.scpi_is_psu {
+            let now = ui.ctx().input(|i| i.time);
+            if self.last_sample_time == 0.0 {
+                self.last_sample_time = now;
+            } else if now - self.last_sample_time
+                > (2.5 * self.poll_interval_ms as f64 / 1000.0).max(3.0)
+                && self.curr_meas.is_finite()
+            {
+                self.curr_meas = f64::NAN;
             }
         }
 
@@ -1074,6 +1128,11 @@ impl super::MyApp {
 
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_agent(ui.ctx());
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            self.app_close_requested();
+        }
 
         // Dibary layout (everything except a power supply).
         if !self.scpi_is_psu {

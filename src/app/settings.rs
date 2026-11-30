@@ -47,114 +47,72 @@ impl super::MyApp {
                             TextEdit::singleline(&mut self.stop_bits.to_string())
                                 .desired_width(800.0),
                         );
+                        // Numbers apply on Enter / when leaving the box (not on every
+                        // keystroke), and stay inside safe limits.
                         ui.label("Serial poll interval (ms):");
-                        let mut interval_str = self.poll_interval_ms.to_string();
                         if ui
                             .add(
-                                TextEdit::singleline(&mut interval_str)
-                                    .desired_width(800.0)
-                                    .hint_text("Enter polling interval in ms"),
+                                egui::DragValue::new(&mut self.poll_interval_ms)
+                                    .range(10..=10_000)
+                                    .update_while_editing(false),
                             )
                             .changed()
                         {
-                            if let Ok(new_interval) = interval_str.parse::<u64>() {
-                                if new_interval > 0 {
-                                    self.poll_interval_ms = new_interval;
-                                    *self.poll_interval_shared.lock().unwrap() = new_interval;
-                                }
-                            }
+                            *self.poll_interval_shared.lock().unwrap() = self.poll_interval_ms;
                         }
                         ui.label("Maximum graph memory depth:");
-                        let mut max_depth_str = self.mem_depth_max.to_string();
                         if ui
                             .add(
-                                TextEdit::singleline(&mut max_depth_str)
-                                    .desired_width(800.0)
-                                    .hint_text("Enter maximum number of values for graph"),
+                                egui::DragValue::new(&mut self.mem_depth_max)
+                                    .range(10..=5_000_000)
+                                    .update_while_editing(false),
                             )
                             .changed()
+                            && self.mem_depth > self.mem_depth_max
                         {
-                            if let Ok(new_max_depth) = max_depth_str.parse::<usize>() {
-                                if new_max_depth >= 10 {
-                                    // Ensure minimum is at least 10
-                                    self.mem_depth_max = new_max_depth;
-                                    // Clamp mem_depth to new max if necessary
-                                    if self.mem_depth > self.mem_depth_max {
-                                        self.mem_depth = self.mem_depth_max;
-                                        while self.values.len() > self.mem_depth {
-                                            self.values.pop_front();
-                                        }
-                                    }
-                                }
+                            self.mem_depth = self.mem_depth_max;
+                            while self.values.len() > self.mem_depth {
+                                self.values.pop_front();
                             }
                         }
                         ui.label("Maximum histogram memory depth:");
-                        let mut hist_max_depth_str = self.hist_mem_depth_max.to_string();
                         if ui
                             .add(
-                                TextEdit::singleline(&mut hist_max_depth_str)
-                                    .desired_width(800.0)
-                                    .hint_text("Enter maximum number of values for histogram"),
+                                egui::DragValue::new(&mut self.hist_mem_depth_max)
+                                    .range(100..=5_000_000)
+                                    .update_while_editing(false),
                             )
                             .changed()
+                            && self.hist_mem_depth > self.hist_mem_depth_max
                         {
-                            if let Ok(new_max_depth) = hist_max_depth_str.parse::<usize>() {
-                                if new_max_depth >= 100 {
-                                    // Ensure minimum is at least 100
-                                    self.hist_mem_depth_max = new_max_depth;
-                                    // Clamp hist_mem_depth to new max if necessary
-                                    if self.hist_mem_depth > self.hist_mem_depth_max {
-                                        self.hist_mem_depth = self.hist_mem_depth_max;
-                                        while self.hist_values.len() > self.hist_mem_depth {
-                                            self.hist_values.pop_front();
-                                        }
-                                    }
-                                }
+                            self.hist_mem_depth = self.hist_mem_depth_max;
+                            while self.hist_values.len() > self.hist_mem_depth {
+                                self.hist_values.pop_front();
                             }
                         }
                         ui.label("Maximum histogram bins:");
-                        let mut max_bins_str = self.graph_config.max_bins.to_string();
                         if ui
                             .add(
-                                TextEdit::singleline(&mut max_bins_str)
-                                    .desired_width(800.0)
-                                    .hint_text("Enter maximum number of bins for histogram"),
+                                egui::DragValue::new(&mut self.graph_config.max_bins)
+                                    .range(10..=10_000)
+                                    .update_while_editing(false),
                             )
                             .changed()
+                            && self.graph_config.num_bins > self.graph_config.max_bins
                         {
-                            if let Ok(new_max_bins) = max_bins_str.parse::<usize>() {
-                                if new_max_bins >= 10 {
-                                    // Ensure minimum is at least 10
-                                    self.graph_config.max_bins = new_max_bins;
-                                    // Clamp num_bins to new max if necessary
-                                    if self.graph_config.num_bins > self.graph_config.max_bins {
-                                        self.graph_config.num_bins = self.graph_config.max_bins;
-                                    }
-                                }
-                            }
+                            self.graph_config.num_bins = self.graph_config.max_bins;
                         }
                         ui.label("Maximum graph update interval (ms):");
-                        let mut max_graph_interval_str = self.graph_update_interval_max.to_string();
                         if ui
                             .add(
-                                TextEdit::singleline(&mut max_graph_interval_str)
-                                    .desired_width(800.0)
-                                    .hint_text("Enter maximum graph update interval in ms"),
+                                egui::DragValue::new(&mut self.graph_update_interval_max)
+                                    .range(10..=60_000)
+                                    .update_while_editing(false),
                             )
                             .changed()
+                            && self.graph_update_interval_ms > self.graph_update_interval_max
                         {
-                            if let Ok(new_max_interval) = max_graph_interval_str.parse::<u64>() {
-                                if new_max_interval >= 10 {
-                                    self.graph_update_interval_max = new_max_interval;
-                                    // Clamp graph_update_interval_ms to new max if necessary
-                                    if self.graph_update_interval_ms
-                                        > self.graph_update_interval_max
-                                    {
-                                        self.graph_update_interval_ms =
-                                            self.graph_update_interval_max;
-                                    }
-                                }
-                            }
+                            self.graph_update_interval_ms = self.graph_update_interval_max;
                         }
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {

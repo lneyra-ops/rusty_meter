@@ -16,6 +16,10 @@ const GREEN: Color32 = Color32::from_rgb(0x7e, 0xe2, 0xa8);
 /// Screen state for the job header (not saved).
 #[derive(Default)]
 pub struct JobUi {
+    /// Job that was open before "New job", restored if the new one is cancelled.
+    pub undo_job: Option<(String, String)>,
+    /// Last save error already shown as a message (show each one once).
+    pub shown_rec_err: Option<String>,
     pub report_error: Option<String>,
     pub recorder: Recorder,
     pub last_auto: f64,
@@ -155,6 +159,8 @@ impl super::MyApp {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // Marks in memory still point at the old file names.
+            self.dib_reload_marks();
             if rename_failed {
                 let old = old_path
                     .file_name()
@@ -202,16 +208,31 @@ impl super::MyApp {
         }
         let dev = self.job_ui.edit_dev.trim().to_owned();
         self.job_ui.editing = false;
+        self.job_ui.undo_job = None;
+        // A different work order typed in place is a job change: finish the old one.
+        if !self.job.wo.is_empty() && wo != self.job.wo {
+            self.job_before_switch();
+        }
         self.job_set(wo, dev, now);
         true
     }
 
-    fn job_cancel_edit(&mut self) {
+    fn job_cancel_edit(&mut self, now: f64) {
         self.job_ui.editing = false;
         self.job_ui.wo_error = false;
+        // Cancelled "New job": go back to the job that was open.
+        if let Some((wo, dev)) = self.job_ui.undo_job.take()
+            && self.job.wo.is_empty()
+            && self.job.device.is_empty()
+        {
+            self.job_set(wo, dev, now);
+        }
     }
 
     fn job_new(&mut self, now: f64) {
+        if !self.job.wo.is_empty() || !self.job.device.is_empty() {
+            self.job_ui.undo_job = Some((self.job.wo.clone(), self.job.device.clone()));
+        }
         self.job_before_switch();
         self.job_ui.recorder.close();
         self.job_set(String::new(), String::new(), now);
@@ -370,14 +391,14 @@ impl super::MyApp {
                                 .is_some_and(|p| !edit_area.response.rect.expand(4.0).contains(p))
                     });
                     if esc {
-                        self.job_cancel_edit();
+                        self.job_cancel_edit(now);
                     } else if self.job_ui.editing && self.job_ui.edit_frames > 2 && clicked_away {
                         // Clicked somewhere else: keep a good entry, put back a wrong one.
                         if !self.job_finish_edit(now) {
                             let (w, d) = self.job_ui.before.clone();
                             self.job_ui.edit_wo = w;
                             self.job_ui.edit_dev = d;
-                            self.job_cancel_edit();
+                            self.job_cancel_edit(now);
                             let msg = format!(
                                 "Work order not changed: use {} + {} digits",
                                 self.job.wo_prefix, self.job.wo_digits
@@ -663,6 +684,17 @@ impl super::MyApp {
             });
         });
         // The full window shows messages in the footer; the mini window here.
+        if let Some(e) = self.dib.net_err.lock().unwrap().take() {
+            self.dib.toast_pending = Some(e);
+        }
+        // A save problem (file open in Excel → writing to _part2) is shown once
+        // as a message, also in the mini window.
+        if self.job_ui.recorder.last_error != self.job_ui.shown_rec_err {
+            self.job_ui.shown_rec_err = self.job_ui.recorder.last_error.clone();
+            if let Some(e) = &self.job_ui.shown_rec_err {
+                self.dib.toast_pending = Some(format!("⚠ {e}"));
+            }
+        }
         if self.job.mini
             && let Some(msg) = self.dib.toast_pending.take()
         {
@@ -827,17 +859,28 @@ impl super::MyApp {
             Ok(p) => {
                 let _ = super::report::make_master_log(&folder);
                 if self.job.net_copy {
-                    let _ = super::report::net_copy(&p, &self.job.net_folder);
-                    let _ = super::report::net_copy(
-                        &folder.join("RustyMeter-log.xlsx"),
-                        &self.job.net_folder,
-                    );
+                    // A missing server can take many seconds to answer: copy in the
+                    // background and report a failure as a message.
+                    let files = [p.clone(), folder.join("RustyMeter-log.xlsx")];
+                    let net = self.job.net_folder.clone();
+                    let err_slot = self.dib.net_err.clone();
+                    self.dib.net_thread = Some(std::thread::spawn(move || {
+                        for f in files {
+                            if let Err(e) = super::report::net_copy(&f, &net) {
+                                *err_slot.lock().unwrap() =
+                                    Some(format!("⚠ Network copy failed: {e}"));
+                                break;
+                            }
+                        }
+                    }));
                 }
                 Some(p)
             }
             Err(err) => {
                 if manual {
                     self.job_ui.report_error = Some(err.clone());
+                } else {
+                    self.dib.toast_pending = Some(format!("⚠ Excel report not saved: {err}"));
                 }
                 log::warn!("report failed: {err}");
                 None

@@ -120,7 +120,33 @@ pub fn read_rows(path: &Path) -> Vec<CsvRow> {
 }
 
 /// All rows of one job (every day's file), oldest first.
+#[cfg(test)]
 pub fn job_rows(folder: &Path, wo: &str) -> Vec<CsvRow> {
+    job_rows_for(folder, wo, "")
+}
+
+/// Device part of a recording file name `<WO>_<device>_<date>[_part2].ext`,
+/// "" when the name has none (`<WO>_<date>`, `NO-WO_<date>`).
+fn device_from_name(name: &str) -> String {
+    let stem = name
+        .strip_suffix(".xlsx")
+        .or_else(|| name.strip_suffix(".csv"))
+        .unwrap_or(name);
+    let stem = stem.strip_suffix("_part2").unwrap_or(stem);
+    let parts: Vec<&str> = stem.split('_').collect();
+    // WO _ device... _ date
+    if parts.len() >= 3 {
+        parts[1..parts.len() - 1].join("_")
+    } else {
+        String::new()
+    }
+}
+
+/// Like `job_rows`; when `device` is known only files of that device (or files
+/// without a device in their name) are used, so two devices on one work order
+/// are not mixed.
+pub fn job_rows_for(folder: &Path, wo: &str, device: &str) -> Vec<CsvRow> {
+    let want = job::file_part(device);
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -131,7 +157,11 @@ pub fn job_rows(folder: &Path, wo: &str) -> Vec<CsvRow> {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            job::wo_from_name(&n).as_deref() == Some(wo)
+            if job::wo_from_name(&n).as_deref() != Some(wo) {
+                return false;
+            }
+            let dev = device_from_name(&n);
+            want.is_empty() || dev.is_empty() || dev.eq_ignore_ascii_case(&want)
         })
         .collect();
     files.sort();
@@ -144,6 +174,14 @@ pub fn job_rows(folder: &Path, wo: &str) -> Vec<CsvRow> {
     // a part2 file can repeat rows already in the main file
     rows.dedup_by(|a, b| a.mark.ts_raw == b.mark.ts_raw && a.kind == b.kind);
     rows
+}
+
+/// Excel range (absolute, 1-based rows) of the `n` data rows of the "By line"
+/// table whose title sits on 0-based row `first_by` (title, header, then data).
+fn by_line_range(col: char, first_by: u32, n: u32) -> String {
+    let first = first_by + 3;
+    let last = first_by + 2 + n.max(1);
+    format!("${col}${first}:${col}${last}")
 }
 
 pub struct ReportInput<'a> {
@@ -185,7 +223,7 @@ pub fn report_path(folder: &Path, wo: &str, device: &str) -> PathBuf {
 /// Build the job report. Returns its path.
 pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
     let tr = Tr(inp.lang);
-    let rows = job_rows(inp.folder, inp.wo);
+    let rows = job_rows_for(inp.folder, inp.wo, inp.device);
     let marks: Vec<&Mark> = rows
         .iter()
         .filter(|r| r.kind == "mark")
@@ -447,7 +485,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
         )
         .map_err(e)?;
         let first_by = 10u32;
-        let last_by = first_by + lines.len().max(1) as u32;
+        let n_lines = lines.len().max(1) as u32;
         let mut pick = fmt();
         pick.set_bg_color(FormatColor::Custom(0xFFF2CC))
             .set_border(FormatBorder::Thin)
@@ -463,7 +501,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
             let dv = DataValidation::new(
                 DataValidationType::ListFormula {
                     ignore_blank: true,
-                    formula: format!("=$A${}:$A${}", first_by + 2, last_by + 1),
+                    formula: format!("={}", by_line_range('A', first_by, n_lines)),
                 },
                 Some(InputMessageOptions {
                     title: tr.t("Line", "Línea"),
@@ -476,7 +514,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
             );
             ws.data_validation_cell(5, 1, &dv).map_err(e)?;
         }
-        let rng = |c: char| format!("${c}${}:${c}${}", first_by + 2, last_by + 1);
+        let rng = |c: char| by_line_range(c, first_by, n_lines);
         for (i, (lbl, col)) in [
             (tr.t("Mode", "Modo"), 'B'),
             (tr.t("Last reading", "Última lectura"), 'C'),
@@ -875,6 +913,44 @@ pub fn net_copy(file: &Path, net_folder: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_one_line_ranges_cover_exactly_the_data_rows() {
+        // title on 0-based row 10 -> header Excel row 12 -> data Excel rows 13..=12+n
+        assert_eq!(by_line_range('A', 10, 3), "$A$13:$A$15");
+        assert_eq!(by_line_range('E', 10, 1), "$E$13:$E$13");
+        assert_eq!(by_line_range('B', 10, 0), "$B$13:$B$13");
+        assert_eq!(format!("={}", by_line_range('A', 10, 2)), "=$A$13:$A$14");
+    }
+
+    #[test]
+    fn job_rows_filter_by_device() {
+        let dir = std::env::temp_dir().join(format!("rm_jobdev_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hdr = "timestamp,kind,mode,value,unit,shown,line,note,diode_type,work_order,device";
+        for (name, dev, t) in [
+            (
+                "BMP-WO-000001_iPhone-12_2026-11-28.csv",
+                "iPhone 12",
+                "10:00:00",
+            ),
+            ("BMP-WO-000001_iPad_2026-11-28.csv", "iPad", "11:00:00"),
+            ("BMP-WO-000001_2026-11-27.csv", "", "09:00:00"),
+        ] {
+            std::fs::write(
+                dir.join(name),
+                format!("{hdr}\n2026-11-28 {t}.000,mark,VDC,3.8,V,3.8 V,L,,,BMP-WO-000001,{dev}\n"),
+            )
+            .unwrap();
+        }
+        assert_eq!(job_rows(&dir, "BMP-WO-000001").len(), 3);
+        let r = job_rows_for(&dir, "BMP-WO-000001", "iPhone 12");
+        assert_eq!(r.len(), 2); // its own file + the file without a device
+        assert!(r.iter().all(|x| x.mark.device != "iPad"));
+        assert_eq!(device_from_name("NO-WO_2026-11-28.xlsx"), "");
+        assert_eq!(device_from_name("A-1_Dev_2026-11-28_part2.xlsx"), "Dev");
+    }
 
     #[test]
     fn report_builds() {

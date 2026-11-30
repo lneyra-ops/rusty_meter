@@ -19,10 +19,10 @@ impl super::MyApp {
                     .with_inner_size([600.0, 400.0])
                     .with_resizable(true),
                 |ui, class| {
-                    assert!(
-                        class == egui::ViewportClass::Immediate,
-                        "This example is only intended to run as an immediate viewport"
-                    );
+                    if class != egui::ViewportClass::Immediate {
+                        // embedded fallback (backend without multi-viewport): nothing to draw
+                        return;
+                    }
 
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.vertical(|ui| {
@@ -154,12 +154,14 @@ impl super::MyApp {
                                 ui.horizontal(|ui| {
                                     ui.label("Interval (ms): ");
                                     ui.add(
-                                        TextEdit::singleline(
-                                            &mut self.recording_interval_ms.to_string(),
-                                        )
-                                        .desired_width(100.0)
-                                        .hint_text("Enter interval in ms"),
-                                    );
+                                        egui::DragValue::new(&mut self.recording_interval_ms)
+                                            .range(
+                                                RECORDING_INTERVAL_MIN_MS
+                                                    ..=RECORDING_INTERVAL_MAX_MS,
+                                            )
+                                            .speed(10.0),
+                                    )
+                                    .on_hover_text("50 ms to 1 hour; double-click to type");
                                 });
                             }
 
@@ -317,7 +319,11 @@ impl super::MyApp {
     /// Saves the recording. A failure (file open in Excel, folder gone,
     /// disk full) shows a message instead of closing the app.
     pub fn save_recording_data(&mut self) {
-        if self.recording_data.is_empty() || self.recording_file_path.is_empty() {
+        if self.recording_data.is_empty() {
+            return;
+        }
+        if self.recording_file_path.is_empty() {
+            self.dib.toast_pending = Some("⚠ Recording not saved: no file name".into());
             return;
         }
         if let Err(e) = self.write_recording_file() {
@@ -326,14 +332,33 @@ impl super::MyApp {
         }
     }
 
+    /// Writes to `<file>.tmp` in the same folder, then renames over the real
+    /// file, so a failure never destroys the previous export.
     fn write_recording_file(&self) -> Result<(), String> {
+        let target = PathBuf::from(&self.recording_file_path);
+        let mut tmp_name = target
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+        tmp_name.push(".tmp");
+        let tmp = target.with_file_name(tmp_name);
+        let res = self
+            .write_recording_to(&tmp.to_string_lossy())
+            .and_then(|()| std::fs::rename(&tmp, &target).map_err(|e| e.to_string()));
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res
+    }
+
+    fn write_recording_to(&self, path: &str) -> Result<(), String> {
         let (ch_names, st_names) = recording_column_names(&self.recording_data);
         let legacy = is_legacy_layout(&self.recording_data);
         let headers = export_headers(legacy, &ch_names, &st_names);
 
         match self.recording_format {
             super::RecordingFormat::Csv => {
-                let file = File::create(&self.recording_file_path).map_err(|e| e.to_string())?;
+                let file = File::create(path).map_err(|e| e.to_string())?;
                 let mut writer = WriterBuilder::new().from_writer(file);
                 writer.write_record(&headers).map_err(|e| e.to_string())?;
                 for record in &self.recording_data {
@@ -344,7 +369,7 @@ impl super::MyApp {
                 writer.flush().map_err(|e| e.to_string())?;
             }
             super::RecordingFormat::Json => {
-                let file = File::create(&self.recording_file_path).map_err(|e| e.to_string())?;
+                let file = File::create(path).map_err(|e| e.to_string())?;
                 let records: Vec<serde_json::Value> = self
                     .recording_data
                     .iter()
@@ -363,8 +388,7 @@ impl super::MyApp {
                 serde_json::to_writer(file, &records).map_err(|e| e.to_string())?;
             }
             super::RecordingFormat::Xlsx => {
-                let workbook =
-                    Workbook::new(&self.recording_file_path).map_err(|e| e.to_string())?;
+                let workbook = Workbook::new(path).map_err(|e| e.to_string())?;
                 let mut sheet = workbook.add_worksheet(None).map_err(|e| e.to_string())?;
                 for (col, title) in headers.iter().enumerate() {
                     sheet
@@ -407,6 +431,9 @@ impl super::MyApp {
         }
     }
 }
+
+const RECORDING_INTERVAL_MIN_MS: u64 = 50;
+const RECORDING_INTERVAL_MAX_MS: u64 = 3_600_000;
 
 fn record_channel(name: &str, unit: &str, value: f64) -> super::RecordChannel {
     super::RecordChannel {

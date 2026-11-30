@@ -340,7 +340,14 @@ impl Recorder {
         }
         self.close();
         let mut rows = if path.exists() {
-            super::store::read_file(path)
+            match super::store::try_read_file(path) {
+                Ok(r) => r,
+                Err(e) => {
+                    // never overwrite a file we could not read: move it aside
+                    self.quarantine(path, &e);
+                    Vec::new()
+                }
+            }
         } else {
             Vec::new()
         };
@@ -348,7 +355,10 @@ impl Recorder {
         let p2 = part2_path(path);
         if p2.exists() {
             // left over from a time the main file was locked: merge it back
-            rows.extend(super::store::read_file(&p2));
+            match super::store::try_read_file(&p2) {
+                Ok(r) => rows.extend(r),
+                Err(e) => self.quarantine(&p2, &e),
+            }
             rows.sort_by(|a, b| a.ts_raw.cmp(&b.ts_raw));
             rows.dedup_by(|a, b| a.ts_raw == b.ts_raw && a.kind == b.kind);
             self.part2_merged = true;
@@ -359,6 +369,38 @@ impl Recorder {
         self.rows = rows;
         self.path = Some(path.to_path_buf());
         Ok(())
+    }
+
+    /// Rename an unreadable recording file to `<name>.unreadable-<HHMMSS>.xlsx`
+    /// (same folder) so it is kept and not overwritten; sets `last_error`.
+    /// If it cannot be moved (e.g. locked) the error is still reported and the
+    /// normal locked-file fallback (part2) takes over when saving.
+    fn quarantine(&mut self, path: &Path, why: &io::Error) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !path.is_file() {
+            return; // not a file at all (the save will report it)
+        }
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let aside = path.with_file_name(format!(
+            "{stem}.unreadable-{}.xlsx",
+            Local::now().format("%H%M%S")
+        ));
+        self.last_error = Some(match std::fs::rename(path, &aside) {
+            Ok(()) => format!(
+                "Could not read {name} ({why}); kept as {} and started a new file",
+                aside
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ),
+            Err(e) => format!("Could not read {name} ({why}) and could not move it aside ({e})"),
+        });
     }
 
     pub fn write(&mut self, path: &Path, row: &Row) -> io::Result<()> {
@@ -505,7 +547,19 @@ pub fn scan_jobs(folder: &Path) -> Vec<JobInfo> {
             .modified()
             .map(chrono::DateTime::<Local>::from)
             .unwrap_or_else(|_| Local::now());
-        let (device, readings, marked) = read_job_file_cached(&entry.path(), &meta);
+        let (device, readings, marked) = {
+            let p = entry.path();
+            // leftover part2 next to its main file: the main file's entry covers both
+            if name.contains("_part2.") && folder.join(name.replace("_part2.", ".")).exists() {
+                continue;
+            }
+            let p2 = part2_path(&p);
+            if !name.contains("_part2.") && p2.exists() {
+                read_job_files_merged(&p, &p2)
+            } else {
+                read_job_file_cached(&p, &meta)
+            }
+        };
         match jobs.iter_mut().find(|j| j.wo == wo) {
             Some(j) => {
                 j.readings += readings;
@@ -555,8 +609,20 @@ fn read_job_file_cached(path: &Path, meta: &std::fs::Metadata) -> (String, u64, 
     read_job_file(path)
 }
 
+/// Main file plus leftover part2, de-duplicated like `report::job_rows`.
+fn read_job_files_merged(main: &Path, p2: &Path) -> (String, u64, u64) {
+    let mut rows = super::store::read_file(main);
+    rows.extend(super::store::read_file(p2));
+    job_stats(rows)
+}
+
 fn read_job_file(path: &Path) -> (String, u64, u64) {
-    let rows = super::store::read_file(path);
+    job_stats(super::store::read_file(path))
+}
+
+fn job_stats(mut rows: Vec<Rec>) -> (String, u64, u64) {
+    rows.sort_by(|a, b| a.ts_raw.cmp(&b.ts_raw));
+    rows.dedup_by(|a, b| a.ts_raw == b.ts_raw && a.kind == b.kind);
     let m = rows.iter().filter(|r| r.kind == "mark").count() as u64;
     let device = rows
         .iter()
@@ -606,6 +672,59 @@ pub enum SearchScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rec(sec: u32, kind: &str) -> Rec {
+        let mut r = Rec {
+            kind: kind.into(),
+            mode: "VDC".into(),
+            value: 1.0,
+            device: "Dev".into(),
+            ..Default::default()
+        };
+        let t = chrono::NaiveDate::from_ymd_opt(2026, 11, 28)
+            .unwrap()
+            .and_hms_opt(8, 0, sec)
+            .unwrap();
+        r.set_time(t);
+        r
+    }
+
+    #[test]
+    fn scan_jobs_does_not_double_count_part2() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("BMP-WO-000001_Dev_2026-11-28.xlsx");
+        let rows: Vec<Rec> = (0..5).map(|i| rec(i, "auto")).collect();
+        super::super::store::write_file(&main, &rows).unwrap();
+        let p2 = part2_path(&main);
+        super::super::store::write_file(&p2, &rows[2..]).unwrap();
+        let jobs = scan_jobs(dir.path());
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].readings, 5);
+        assert_eq!(jobs[0].device, "Dev");
+    }
+
+    #[test]
+    fn ensure_moves_unreadable_file_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("BMP-WO-000001_Dev_2026-11-28.xlsx");
+        std::fs::write(&main, b"this is not a workbook").unwrap();
+        let mut rec = Recorder::default();
+        rec.ensure(&main).unwrap();
+        assert!(!main.exists());
+        assert!(
+            rec.last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("unreadable-")
+        );
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
+            .count();
+        assert_eq!(kept, 1);
+        assert!(rec.rows.is_empty());
+    }
 
     #[test]
     fn fixes_work_orders() {

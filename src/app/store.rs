@@ -67,10 +67,17 @@ pub fn is_recording_stem(stem: &str) -> bool {
 
 /// Read every row of a recording file (.xlsx or old .csv), in file order.
 pub fn read_file(path: &Path) -> Vec<Rec> {
+    try_read_file(path).unwrap_or_default()
+}
+
+/// Like `read_file`, but an Err when the file is missing or exists and cannot
+/// be opened / parsed (not a workbook, no "Readings" sheet), so callers can
+/// avoid overwriting a file they could not read.
+pub fn try_read_file(path: &Path) -> io::Result<Vec<Rec>> {
     if is_xlsx(path) {
-        read_xlsx(path)
+        try_read_xlsx(path)
     } else {
-        read_csv(path)
+        Ok(read_csv(path))
     }
 }
 
@@ -100,15 +107,19 @@ fn read_csv(path: &Path) -> Vec<Rec> {
     out
 }
 
-fn read_xlsx(path: &Path) -> Vec<Rec> {
+fn try_read_xlsx(path: &Path) -> io::Result<Vec<Rec>> {
     use calamine::{Data, DataType, Reader, open_workbook_auto};
     let mut out = Vec::new();
-    let Ok(mut wb) = open_workbook_auto(path) else {
-        return out;
-    };
-    let Ok(range) = wb.worksheet_range(SHEET) else {
-        return out;
-    };
+    let mut wb = open_workbook_auto(path).map_err(|e| {
+        if !path.exists() {
+            io::Error::new(io::ErrorKind::NotFound, e.to_string())
+        } else {
+            io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+        }
+    })?;
+    let range = wb
+        .worksheet_range(SHEET)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     let text = |c: Option<&Data>| -> String {
         match c {
             Some(Data::String(s)) => s.clone(),
@@ -144,7 +155,7 @@ fn read_xlsx(path: &Path) -> Vec<Rec> {
             device: text(row.get(10)),
         });
     }
-    out
+    Ok(out)
 }
 
 /// Excel stores times as day fractions; round back to whole milliseconds.
@@ -383,6 +394,16 @@ mod tests {
                 .join(".~BMP-WO-000001_X_2026-11-28.xlsx.tmp")
                 .exists()
         );
+    }
+
+    #[test]
+    fn try_read_file_errs_on_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("A_2026-11-28.xlsx");
+        std::fs::write(&bad, b"garbage").unwrap();
+        assert!(try_read_file(&bad).is_err());
+        assert!(read_file(&bad).is_empty());
+        assert!(try_read_file(&dir.path().join("missing_2026-11-28.xlsx")).is_err());
     }
 
     #[test]

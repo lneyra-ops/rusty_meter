@@ -153,6 +153,7 @@ pub struct Record {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)] // a field added in an update must not reset every setting
 struct ModeDisplaySettings {
     /// Prefer mV / kΩ / µF etc. from magnitude (default on, same as SCPI).
     pub auto_scale_units: bool,
@@ -363,8 +364,18 @@ pub struct MyApp {
     connection_state: ConnectionState, // New field to track connection status
     #[serde(skip)]
     connection_error: Option<String>, // New field to store connection error message
+    /// Commands waiting because the meter queue was full; sent in order.
+    #[serde(skip)]
+    cmd_backlog: VecDeque<String>,
     #[serde(skip)]
     meas_count: u32, // Track measurement cycles for periodic FUNC? polling
+    /// UI time (s) of the last reading from the meter. Used to stop showing
+    /// and saving a frozen value when readings stop arriving.
+    #[serde(skip)]
+    last_sample_time: f64,
+    /// Set when the meter task ended on its own (cable pulled / no reply).
+    #[serde(skip)]
+    meter_lost: bool,
     #[serde(skip)]
     last_record_time: f64, // Track last recording time for fixed interval
     graph_config: graph::GraphConfig, // Graph configuration
@@ -380,8 +391,10 @@ pub struct MyApp {
     /// Serve live readings on 127.0.0.1. Off until the user enables it.
     #[serde(default)]
     agent_listen: bool,
-    /// Writes (mode, range, PSU, macros). Off until the user enables it.
-    #[serde(default)]
+    /// Writes (mode, range, PSU, macros). Off until the user enables it,
+    /// and off again after every restart (not saved), so control is never
+    /// granted without the user asking in this session.
+    #[serde(skip)]
     agent_control: bool,
     #[serde(default = "default_agent_port")]
     agent_port: u16,
@@ -526,7 +539,7 @@ impl Default for MyApp {
             measurement_font_color: Color32::from_rgb(0, 255, 255), // Default to cyan (#00FFFF)
             box_background_color: Color32::from_rgba_unmultiplied(0, 0, 0, 255), // Default to black
             recording_open: false,                          // Always start closed
-            recording_format: RecordingFormat::Csv,
+            recording_format: RecordingFormat::Xlsx,
             recording_file_path: "".to_owned(),
             recording_mode: RecordingMode::FixedInterval,
             recording_interval_ms: 1000, // Default to 1 second
@@ -591,9 +604,12 @@ impl Default for MyApp {
             last_hist_collect_time: 0.0,                     // Initialize to 0
             connection_state: ConnectionState::Disconnected, // Initially disconnected
             connection_error: None,                          // No error initially
-            meas_count: 0,                                   // Initialize measurement counter
-            last_record_time: 0.0,                           // Initialize last recording time
-            graph_config: graph::GraphConfig::default(),     // Default graph config
+            last_sample_time: 0.0,
+            meter_lost: false,
+            cmd_backlog: VecDeque::new(),
+            meas_count: 0,         // Initialize measurement counter
+            last_record_time: 0.0, // Initialize last recording time
+            graph_config: graph::GraphConfig::default(), // Default graph config
             job: job::JobSettings::default(),
             job_ui: job_ui::JobUi::default(),
             dib: dib::DibUi::default(),
@@ -691,6 +707,7 @@ impl MyApp {
             app.ensure_agent_io();
             #[cfg(not(target_arch = "wasm32"))]
             app.apply_profile_startup(&cc.egui_ctx);
+            app.clamp_loaded_limits();
             return app;
         }
 
@@ -699,9 +716,25 @@ impl MyApp {
         app.ensure_agent_io();
         #[cfg(not(target_arch = "wasm32"))]
         app.apply_profile_startup(&cc.egui_ctx);
+        app.clamp_loaded_limits();
         *app.value_debug_shared.lock().unwrap() = app.value_debug;
         *app.poll_interval_shared.lock().unwrap() = app.poll_interval_ms;
         app
+    }
+
+    /// Saved numbers from an older version or a hand-edited file stay sane.
+    fn clamp_loaded_limits(&mut self) {
+        self.poll_interval_ms = self.poll_interval_ms.clamp(10, 10_000);
+        self.mem_depth_max = self.mem_depth_max.clamp(10, 5_000_000);
+        self.mem_depth = self.mem_depth.clamp(1, self.mem_depth_max);
+        self.hist_mem_depth_max = self.hist_mem_depth_max.clamp(100, 5_000_000);
+        self.hist_mem_depth = self.hist_mem_depth.clamp(1, self.hist_mem_depth_max);
+        self.graph_config.max_bins = self.graph_config.max_bins.clamp(10, 10_000);
+        self.graph_config.num_bins = self.graph_config.num_bins.min(self.graph_config.max_bins); // 0 = auto
+        self.graph_update_interval_max = self.graph_update_interval_max.clamp(10, 60_000);
+        self.graph_update_interval_ms = self
+            .graph_update_interval_ms
+            .clamp(1, self.graph_update_interval_max);
     }
 
     fn queue_scpi(&mut self, cmd: impl Into<String>, record: bool) {
@@ -717,6 +750,11 @@ impl MyApp {
             return;
         };
         let value_debug = self.value_debug;
+        // Keep order: once anything is waiting, new commands wait behind it.
+        if !self.cmd_backlog.is_empty() {
+            self.cmd_backlog.push_back(cmd);
+            return;
+        }
         match tx.try_send(cmd.clone()) {
             Ok(()) => {
                 if value_debug {
@@ -724,14 +762,7 @@ impl MyApp {
                 }
             }
             Err(tokio::sync::mpsc::error::TrySendError::Full(pending)) => {
-                let tx = tx.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = tx.send(pending).await {
-                        if value_debug {
-                            println!("Failed to queue command: {}", e);
-                        }
-                    }
-                });
+                self.cmd_backlog.push_back(pending);
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                 if value_debug {
@@ -790,7 +821,8 @@ impl MyApp {
                         .and_then(|r| r.index_of_param(&param))
                     {
                         self.curr_range = idx;
-                        self.meter_auto_range = idx == 0;
+                        // In Temp, index 0 is the PT100 sensor, not auto-range.
+                        self.meter_auto_range = idx == 0 && self.metermode != MeterMode::Temp;
                     }
                 }
             }
@@ -1068,10 +1100,10 @@ impl MyApp {
         }
         self.metermode = mode;
         self.curr_unit = unit.unwrap_or(mode.default_unit()).to_owned();
-        self.values = VecDeque::with_capacity(self.mem_depth);
-        self.psu_curr_trace = VecDeque::with_capacity(self.mem_depth);
-        self.psu_power_trace = VecDeque::with_capacity(self.mem_depth);
-        self.hist_values = VecDeque::with_capacity(self.hist_mem_depth);
+        self.values = VecDeque::new();
+        self.psu_curr_trace = VecDeque::new();
+        self.psu_power_trace = VecDeque::new();
+        self.hist_values = VecDeque::new();
         self.rangecmd = if self.is_read_only() {
             None
         } else {
@@ -1106,8 +1138,40 @@ impl MyApp {
         }
     }
 
+    /// Re-read the list of serial ports (a meter plugged in after start-up).
+    pub(super) fn refresh_serial_ports(&mut self) {
+        self.portlist.clear();
+        if let Ok(ports) = mio_serial::available_ports() {
+            for p in ports {
+                self.portlist.push_front(p.port_name);
+            }
+        }
+    }
+
+    /// Send waiting commands, in order, as room frees up in the meter queue.
+    fn flush_cmd_backlog(&mut self) {
+        let Some(tx) = self.serial_tx.as_ref() else {
+            self.cmd_backlog.clear();
+            return;
+        };
+        while let Some(cmd) = self.cmd_backlog.pop_front() {
+            match tx.try_send(cmd) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(cmd)) => {
+                    self.cmd_backlog.push_front(cmd);
+                    break;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    self.cmd_backlog.clear();
+                    break;
+                }
+            }
+        }
+    }
+
     // Method to handle disconnection
     fn disconnect(&mut self) {
+        self.cmd_backlog.clear();
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(()); // Signal the serial task to shut down
         }
@@ -1141,7 +1205,9 @@ impl MyApp {
         self.refresh_requested.store(false, Ordering::SeqCst);
         self.macro_recording = false;
         self.curr_meas = f64::NAN; // Reset measurement
+        self.last_sample_time = 0.0;
         self.values.clear(); // Clear graph data
+        self.dib.trace.clear(); // no line drawn across the time without a meter
         self.psu_curr_trace.clear();
         self.psu_power_trace.clear();
         self.hist_values.clear(); // Clear histogram data

@@ -10,6 +10,7 @@ use crate::multimeter::MeterMode;
 
 // Configuration for graph settings
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)] // a field added in an update must not reset every setting
 pub struct GraphConfig {
     pub num_bins: usize, // Number of bins for histogram, 0 for auto
     pub max_bins: usize, // Maximum number of bins for slider

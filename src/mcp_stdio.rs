@@ -14,8 +14,12 @@ pub fn run() -> std::io::Result<()> {
     let mut input = BufReader::new(stdin.lock());
     let mut output = std::io::stdout().lock();
     let mut framed = false;
-    while let Some(message) = read_message(&mut input, &mut framed)? {
-        if let Some(response) = dispatch_message(&message, &endpoint) {
+    while let Some(incoming) = read_incoming(&mut input, &mut framed)? {
+        let response = match incoming {
+            Incoming::Message(message) => dispatch_message(&message, &endpoint),
+            Incoming::Reject(code, why) => Some(error_body(Value::Null, code, &why)),
+        };
+        if let Some(response) = response {
             write_message(&mut output, &response, framed)?;
         }
     }
@@ -36,26 +40,58 @@ fn endpoint_from_args() -> String {
     endpoint
 }
 
+/// Largest `Content-Length` body the server will buffer.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
+/// One unit read from the client: a message to dispatch, or a framing/encoding
+/// problem to answer with a JSON-RPC error while the server keeps running.
+#[derive(Debug, PartialEq)]
+enum Incoming {
+    Message(String),
+    Reject(i32, String),
+}
+
 /// `Some` when the client used `Content-Length` framing for this message.
+#[cfg(test)]
 fn read_message(input: &mut impl BufRead, framed: &mut bool) -> std::io::Result<Option<String>> {
-    let mut line = String::new();
+    match read_incoming(input, framed)? {
+        Some(Incoming::Message(text)) => Ok(Some(text)),
+        Some(Incoming::Reject(_, why)) => {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidData, why))
+        }
+        None => Ok(None),
+    }
+}
+
+fn strip_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+}
+
+fn read_incoming(input: &mut impl BufRead, framed: &mut bool) -> std::io::Result<Option<Incoming>> {
+    let mut raw = Vec::new();
     loop {
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
+        raw.clear();
+        if input.read_until(b'\n', &mut raw)? == 0 {
             return Ok(None);
         }
-        if !line.trim().is_empty() {
+        if !strip_bom(&raw).trim_ascii().is_empty() {
             break;
         }
     }
-    if line.trim_start().starts_with('{') {
+    let first = strip_bom(&raw).trim_ascii();
+    if first.starts_with(b"{") || first.starts_with(b"[") {
         *framed = false;
-        return Ok(Some(line.trim().to_owned()));
+        return Ok(Some(match std::str::from_utf8(first) {
+            Ok(text) => Incoming::Message(text.to_owned()),
+            Err(err) => Incoming::Reject(-32700, format!("invalid UTF-8: {err}")),
+        }));
     }
     *framed = true;
-    let mut content_length = None;
+    let mut content_length: Option<usize> = None;
+    let mut line = strip_bom(&raw).to_vec();
     loop {
-        let trimmed = line.trim();
+        let text = String::from_utf8_lossy(&line);
+        let trimmed = text.trim();
         if trimmed.is_empty() {
             break;
         }
@@ -65,21 +101,36 @@ fn read_message(input: &mut impl BufRead, framed: &mut bool) -> std::io::Result<
             content_length = value.trim().parse().ok();
         }
         line.clear();
-        if input.read_line(&mut line)? == 0 {
+        if input.read_until(b'\n', &mut line)? == 0 {
             return Ok(None);
         }
     }
     let Some(len) = content_length else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "MCP header is missing Content-Length",
-        ));
+        return Ok(Some(Incoming::Reject(
+            -32700,
+            "MCP header is missing Content-Length".into(),
+        )));
     };
+    if len > MAX_BODY {
+        // Discard the oversized body so the stream stays in sync.
+        let skipped = std::io::copy(
+            &mut std::io::Read::take(&mut *input, len as u64),
+            &mut std::io::sink(),
+        )?;
+        if skipped < len as u64 {
+            return Ok(None);
+        }
+        return Ok(Some(Incoming::Reject(
+            -32600,
+            format!("Content-Length {len} exceeds the {MAX_BODY} byte limit"),
+        )));
+    }
     let mut buf = vec![0_u8; len];
     input.read_exact(&mut buf)?;
-    String::from_utf8(buf)
-        .map(Some)
-        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+    Ok(Some(match String::from_utf8(buf) {
+        Ok(text) => Incoming::Message(text.trim_start_matches('\u{feff}').to_owned()),
+        Err(err) => Incoming::Reject(-32700, format!("invalid UTF-8: {err}")),
+    }))
 }
 
 fn write_message(output: &mut impl Write, body: &str, framed: bool) -> std::io::Result<()> {
@@ -102,6 +153,13 @@ fn dispatch_message(message: &str, endpoint: &str) -> Option<String> {
             ));
         }
     };
+    if value.is_array() {
+        return Some(error_body(
+            Value::Null,
+            -32600,
+            "batch requests are not supported",
+        ));
+    }
     let id = value.get("id").cloned().unwrap_or(Value::Null);
     let method = value.get("method").and_then(Value::as_str).unwrap_or("");
     if value.get("id").is_none_or(|id| id.is_null()) {
@@ -448,5 +506,45 @@ mod tests {
         let message = read_message(&mut cursor, &mut framed).unwrap().unwrap();
         assert!(framed);
         assert_eq!(message, "{\"a\":1}");
+    }
+
+    #[test]
+    fn oversized_content_length_is_rejected_and_stream_continues() {
+        let mut framed = false;
+        let big = MAX_BODY + 1;
+        let mut raw = format!("Content-Length: {big}\r\n\r\n").into_bytes();
+        raw.extend(std::iter::repeat_n(b'x', big));
+        raw.extend_from_slice(b"{\"a\":1}\n");
+        let mut cursor = std::io::Cursor::new(raw);
+        let first = read_incoming(&mut cursor, &mut framed).unwrap().unwrap();
+        assert!(matches!(first, Incoming::Reject(-32600, _)));
+        let second = read_incoming(&mut cursor, &mut framed).unwrap().unwrap();
+        assert_eq!(second, Incoming::Message("{\"a\":1}".into()));
+    }
+
+    #[test]
+    fn bom_invalid_utf8_and_batch_do_not_end_the_loop() {
+        let mut framed = false;
+        let mut raw = b"\xEF\xBB\xBF{\"a\":1}\n".to_vec();
+        raw.extend_from_slice(b"{\"a\":\"\xFF\"}\n[1]\n{\"b\":2}\n");
+        let mut cursor = std::io::Cursor::new(raw);
+        assert_eq!(
+            read_incoming(&mut cursor, &mut framed).unwrap().unwrap(),
+            Incoming::Message("{\"a\":1}".into())
+        );
+        assert!(matches!(
+            read_incoming(&mut cursor, &mut framed).unwrap().unwrap(),
+            Incoming::Reject(-32700, _)
+        ));
+        assert_eq!(
+            read_incoming(&mut cursor, &mut framed).unwrap().unwrap(),
+            Incoming::Message("[1]".into())
+        );
+        let body = dispatch_message("[1]", "127.0.0.1:1").unwrap();
+        assert!(body.contains("-32600"));
+        assert_eq!(
+            read_incoming(&mut cursor, &mut framed).unwrap().unwrap(),
+            Incoming::Message("{\"b\":2}".into())
+        );
     }
 }

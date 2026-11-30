@@ -460,10 +460,20 @@ pub fn is_overload_display(display: &str) -> bool {
 }
 
 fn parse_display_value(display: &str, mode: MeterMode) -> Option<f64> {
-    if is_overload_display(display)
-        && matches!(mode, MeterMode::Diod | MeterMode::Cont | MeterMode::Res)
-    {
-        return Some(METER_OVERLOAD_VALUE);
+    // Overload is never None (that kept the previous number on screen and in
+    // the recording). Ohms-family modes use the OL sentinel the app knows;
+    // other modes give NaN = "no reading" (the LCD text still shows OL).
+    if is_overload_display(display) {
+        return Some(
+            if matches!(
+                mode,
+                MeterMode::Diod | MeterMode::Cont | MeterMode::Res | MeterMode::Fres
+            ) {
+                METER_OVERLOAD_VALUE
+            } else {
+                f64::NAN
+            },
+        );
     }
     let stripped = display.trim();
     if stripped.is_empty() || stripped.ends_with('.') {
@@ -893,5 +903,15 @@ mod tests {
         assert_eq!(cap_updates.len(), 1);
         assert_eq!(cap_updates[0].mode, MeterMode::Cap);
         assert_eq!(cap_updates[0].unit, "nF");
+    }
+
+    #[test]
+    fn overload_display_is_sentinel_in_every_mode() {
+        for mode in [MeterMode::Res, MeterMode::Cont] {
+            assert_eq!(parse_display_value(".0L", mode), Some(METER_OVERLOAD_VALUE));
+        }
+        for mode in [MeterMode::Vdc, MeterMode::Cap] {
+            assert!(parse_display_value(".0L", mode).is_some_and(f64::is_nan));
+        }
     }
 }

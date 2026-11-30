@@ -49,6 +49,14 @@ pub fn parse(keys: &str) -> Option<HotKey> {
     } else {
         last
     };
+    // A plain letter or digit as a global hotkey would swallow that key in
+    // every other program: require Ctrl/Shift/Alt, except for F1–F24.
+    let is_fkey = main.len() > 1
+        && main.starts_with(['F', 'f'])
+        && main[1..].chars().all(|c| c.is_ascii_digit());
+    if parts.is_empty() && !is_fkey {
+        return None;
+    }
     parts.push(main);
     HotKey::from_str(&parts.join("+")).ok()
 }
@@ -162,6 +170,14 @@ pub fn mode_for(action: &str) -> Option<MeterMode> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_keys_need_a_modifier() {
+        assert!(super::parse("V").is_none());
+        assert!(super::parse("5").is_none());
+        assert!(super::parse("F5").is_some());
+        assert!(super::parse("Ctrl+Shift+Alt+V").is_some());
+    }
+
     use super::*;
 
     #[test]

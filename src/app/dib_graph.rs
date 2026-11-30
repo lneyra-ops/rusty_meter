@@ -230,7 +230,10 @@ impl GraphState {
                     .add(egui::Button::new("Ref").selected(self.reference.is_some()))
                     .on_hover_text("Reference line at the current value (click again to remove)");
                 if r.clicked() {
-                    self.reference = if self.reference.is_some() || !current.is_finite() {
+                    self.reference = if self.reference.is_some()
+                        || !current.is_finite()
+                        || current.abs() >= crate::helpers::METER_OVERLOAD_VALUE
+                    {
                         None
                     } else {
                         Some(current)

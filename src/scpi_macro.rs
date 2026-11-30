@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::multimeter::MeterMode;
+use crate::psu::PsuModel;
 
 /// SCPI dialect family inferred from `*IDN?`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,7 +236,7 @@ pub fn bootstrap_commands(family: ScpiFamily, s: &BootstrapSettings) -> Vec<Stri
 /// cannot desync the serial task's `ScpiMode`.
 pub fn parse_macro_body(body: &str) -> ParsedMacro {
     let mut parsed = ParsedMacro::default();
-    for raw_line in body.lines() {
+    for raw_line in body.split(['\r', '\n']) {
         let line = strip_comment(raw_line).trim();
         if line.is_empty() {
             continue;
@@ -265,7 +266,15 @@ pub fn ensure_newline(cmd: &str) -> String {
 }
 
 pub fn is_query(cmd: &str) -> bool {
-    cmd.trim().trim_end_matches(['\r', '\n']).ends_with('?')
+    let mut in_quotes = false;
+    for ch in cmd.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '?' if !in_quotes => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// One FUNC/RATE/BEEP/AUTO(/RANGE) poll, applied atomically.
@@ -338,13 +347,16 @@ pub fn ui_hint_from_command(cmd: &str) -> Option<ScpiUiHint> {
         .strip_prefix("CONT:THRESHOLD")
         .or_else(|| compact.strip_prefix("CONT:THRE"))
     {
-        return rest.parse::<u32>().ok().map(ScpiUiHint::ContThreshold);
+        return rest
+            .parse::<u32>()
+            .ok()
+            .map(|v| ScpiUiHint::ContThreshold(v.min(CONT_THRESHOLD_MAX)));
     }
     if let Some(rest) = compact
         .strip_prefix("DIOD:THRESHOLD")
         .or_else(|| compact.strip_prefix("DIOD:THRE"))
     {
-        return rest.parse::<f32>().ok().map(ScpiUiHint::DiodThreshold);
+        return hint_value(rest, DIOD_THRESHOLD_MAX).map(ScpiUiHint::DiodThreshold);
     }
     if let Some(hint) = parse_psu_hint(&compact) {
         return Some(hint);
@@ -353,20 +365,30 @@ pub fn ui_hint_from_command(cmd: &str) -> Option<ScpiUiHint> {
     parse_conf_hint(&compact)
 }
 
+/// UI slider limits for the threshold hints (see `show_cont_diod_threshold_sliders`).
+const CONT_THRESHOLD_MAX: u32 = 1000;
+const DIOD_THRESHOLD_MAX: f32 = 3.0;
+
+/// Parse a hint number; non-finite values are ignored, the rest clamped to `0..=max`.
+fn hint_value(text: &str, max: f32) -> Option<f32> {
+    let v: f32 = text.parse().ok()?;
+    v.is_finite().then(|| v.clamp(0.0, max))
+}
+
 /// Macro bodies are free-form text. Button/slider actions already hold the
 /// structured value and do not go through here.
 fn parse_psu_hint(compact: &str) -> Option<ScpiUiHint> {
     if let Some(rest) = compact.strip_prefix("VOLT:LIM") {
-        return rest.parse().ok().map(ScpiUiHint::PsuOvp);
+        return hint_value(rest, PsuModel::UNKNOWN.ovp_max()).map(ScpiUiHint::PsuOvp);
     }
     if let Some(rest) = compact.strip_prefix("CURR:LIM") {
-        return rest.parse().ok().map(ScpiUiHint::PsuOcp);
+        return hint_value(rest, PsuModel::UNKNOWN.ocp_max()).map(ScpiUiHint::PsuOcp);
     }
     if let Some(rest) = compact.strip_prefix("VOLT") {
-        return rest.parse().ok().map(ScpiUiHint::PsuVolt);
+        return hint_value(rest, PsuModel::UNKNOWN.v_max).map(ScpiUiHint::PsuVolt);
     }
     if let Some(rest) = compact.strip_prefix("CURR") {
-        return rest.parse().ok().map(ScpiUiHint::PsuCurr);
+        return hint_value(rest, PsuModel::UNKNOWN.i_max).map(ScpiUiHint::PsuCurr);
     }
     if let Some(rest) = compact.strip_prefix("OUTP") {
         return crate::psu::parse_outp_reply(rest).map(ScpiUiHint::PsuOutput);
@@ -909,5 +931,41 @@ CONF:VOLT:AC 500V
         assert!(!looks_like_idn("1.2345"));
         assert!(!looks_like_idn("+3.210000E-01"));
         assert!(!looks_like_idn(""));
+    }
+
+    #[test]
+    fn query_with_args_and_quoted_question_mark() {
+        assert!(is_query("MEAS:VOLT:DC? 10,0.001"));
+        assert!(!is_query("DISP:TEXT \"what?\""));
+        assert!(is_query("FUNC?"));
+        let parsed = parse_macro_body("MEAS:VOLT:DC? 10,0.001\nRATE F");
+        assert_eq!(parsed.commands, vec!["RATE F\n".to_owned()]);
+        assert_eq!(parsed.skipped_queries.len(), 1);
+    }
+
+    #[test]
+    fn lone_cr_splits_lines() {
+        let parsed = parse_macro_body("RATE F\rBEEP ON\r\nCONF:VOLT:DC");
+        assert_eq!(parsed.commands.len(), 3);
+    }
+
+    #[test]
+    fn hints_reject_non_finite_and_clamp() {
+        assert_eq!(ui_hint_from_command("VOLT NAN"), None);
+        assert_eq!(ui_hint_from_command("CURR INF"), None);
+        assert_eq!(ui_hint_from_command("VOLT 1E39"), None);
+        assert_eq!(
+            ui_hint_from_command("VOLT 1E3"),
+            Some(ScpiUiHint::PsuVolt(60.0))
+        );
+        assert_eq!(
+            ui_hint_from_command("VOLT -5"),
+            Some(ScpiUiHint::PsuVolt(0.0))
+        );
+        assert_eq!(ui_hint_from_command("DIOD:THRE NAN"), None);
+        assert_eq!(
+            ui_hint_from_command("CONT:THRE 99999"),
+            Some(ScpiUiHint::ContThreshold(1000))
+        );
     }
 }

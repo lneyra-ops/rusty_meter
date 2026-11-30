@@ -306,7 +306,7 @@ impl super::MyApp {
         let Some(rx) = self.agent_cmd_rx.as_ref() else {
             return;
         };
-        let pending: Vec<Pending> = rx.try_iter().collect();
+        let pending: Vec<Pending> = rx.try_iter().take(MAX_AGENT_COMMANDS_PER_FRAME).collect();
         for pending in pending {
             if pending.reply.is_closed() {
                 continue;
@@ -401,7 +401,7 @@ impl super::MyApp {
                     .ok_or_else(|| format!("unknown range '{range}'"))
             })?;
         self.curr_range = idx;
-        self.meter_auto_range = idx == 0;
+        self.meter_auto_range = idx == 0 && self.metermode != MeterMode::Temp;
         let cmd = self
             .rangecmd
             .as_ref()
@@ -592,6 +592,12 @@ impl super::MyApp {
         self.require_write()?;
         if !self.scpi_is_psu {
             return Err("connected instrument is not a power supply".into());
+        }
+        if self.psu_model.is_unknown() {
+            return Err(
+                "power supply model is not recognised, so its voltage and current limits are unknown; agent writes are refused. Use the window controls"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -903,6 +909,9 @@ fn shorten(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Process at most this many queued agent writes per frame; the rest stay queued.
+const MAX_AGENT_COMMANDS_PER_FRAME: usize = 8;
+
 fn clamp_limit(limit: Option<usize>, default: usize) -> usize {
     limit.unwrap_or(default).clamp(1, HISTORY_CAP)
 }
@@ -922,7 +931,14 @@ async fn serve(
         tokio::select! {
             _ = &mut shutdown => break,
             accepted = listener.accept() => {
-                let Ok((socket, _)) = accepted else { break; };
+                let (socket, _) = match accepted {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        eprintln!("agent accept failed: {err}");
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        continue;
+                    }
+                };
                 let published = published.clone();
                 let cmd_tx = cmd_tx.clone();
                 tokio::spawn(async move {
@@ -1145,6 +1161,7 @@ mod tests {
         let mut app = connected_app();
         app.scpi_is_psu = true;
         app.psu_model = PsuModel {
+            idn_model: "TEST",
             v_max: 60.0,
             i_max: 5.0,
             ..PsuModel::UNKNOWN
@@ -1174,5 +1191,55 @@ mod tests {
         let changed = app.agent_set_mode("Vdc").unwrap();
         assert_eq!(changed["trace_cleared"], false);
         assert_eq!(app.values.len(), 1);
+    }
+
+    #[test]
+    fn temp_index_zero_is_not_auto_range() {
+        let mut app = connected_app();
+        app.set_mode(MeterMode::Temp);
+        let reply = app.agent_set_range("PT100");
+        if let Ok(v) = reply {
+            assert_eq!(v["auto_range"], false);
+        }
+        assert!(!app.meter_auto_range);
+    }
+
+    #[test]
+    fn unknown_psu_model_refuses_agent_writes() {
+        let mut app = connected_app();
+        app.scpi_is_psu = true;
+        app.psu_model = PsuModel::UNKNOWN;
+        for err in [
+            app.agent_set_psu_voltage(5.0).unwrap_err(),
+            app.agent_set_psu_current(1.0).unwrap_err(),
+            app.agent_set_psu_limits(Some(5.0), None).unwrap_err(),
+            app.agent_set_output(true).unwrap_err(),
+        ] {
+            assert!(err.contains("not recognised"), "{err}");
+        }
+        assert!(!app.psu.output_on);
+    }
+
+    #[test]
+    fn drain_processes_at_most_eight_per_call() {
+        let mut app = connected_app();
+        let (tx, rx) = mpsc::channel();
+        app.agent_cmd_rx = Some(rx);
+        let mut replies = Vec::new();
+        for _ in 0..10 {
+            let (reply, r) = tokio::sync::oneshot::channel();
+            tx.send(Pending {
+                command: Command::GetRecording { limit: 1 },
+                reply,
+            })
+            .unwrap();
+            replies.push(r);
+        }
+        app.drain_agent_commands();
+        let answered = replies.iter_mut().filter_map(|r| r.try_recv().ok()).count();
+        assert_eq!(answered, 8);
+        app.drain_agent_commands();
+        let rest = replies.iter_mut().filter_map(|r| r.try_recv().ok()).count();
+        assert_eq!(rest, 2);
     }
 }

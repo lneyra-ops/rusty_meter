@@ -131,6 +131,10 @@ pub struct DibUi {
     pub toast: Option<(String, f64)>,
     /// A message from code that has no clock; shown on the next frame.
     pub toast_pending: Option<String>,
+    /// Error from the background network copy, shown as a message.
+    pub net_err: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// Background network copy still running (waited for on close).
+    pub net_thread: Option<std::thread::JoinHandle<()>>,
     pub cal: super::cal::CalUi,
 }
 
@@ -169,6 +173,8 @@ impl Default for DibUi {
             png_rect: None,
             toast: None,
             toast_pending: None,
+            net_err: Default::default(),
+            net_thread: None,
             cal: super::cal::CalUi::default(),
         }
     }
@@ -434,6 +440,11 @@ impl super::MyApp {
         }
         if !self.curr_meas.is_finite() || self.connection_state != super::ConnectionState::Connected
         {
+            return;
+        }
+        // Right after a mode change the last value is still from the old mode
+        // (e.g. 350 °C showing up on the VDC graph): wait for fresh readings.
+        if now - self.dib.mode_changed_at < 1.0 {
             return;
         }
         let every = (self.graph_update_interval_ms.max(20) as f64) / 1000.0;
@@ -1426,17 +1437,33 @@ impl super::MyApp {
                                 cell(ui, p.dir, rr.right(), self.job.diode_direct);
                             } else {
                                 let f = |i: Option<usize>| {
-                                    i.map(|i| format!("{:.0}", self.dib.marks[i].value * 1000.0))
-                                        .unwrap_or("—".into())
+                                    i.map(|i| {
+                                        let m = &self.dib.marks[i];
+                                        if m.is_ol() {
+                                            "OL".to_owned()
+                                        } else {
+                                            format!("{:.0}", m.value * 1000.0)
+                                        }
+                                    })
+                                    .unwrap_or("—".into())
                                 };
-                                let t = format!("IND {} | DIR {} mV", f(p.ind), f(p.dir));
-                                ui.painter().text(
-                                    egui::pos2(rr.right() - 10.0, rr.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    t,
-                                    FontId::monospace(13.0),
-                                    Color32::WHITE,
-                                );
+                                // Two short lines (IND over DIR) so the text never runs
+                                // into the line name and time on the left.
+                                for (k, (tag, v)) in [("IND", f(p.ind)), ("DIR", f(p.dir))]
+                                    .into_iter()
+                                    .enumerate()
+                                {
+                                    ui.painter().text(
+                                        egui::pos2(
+                                            rr.right() - 10.0,
+                                            rr.center().y + if k == 0 { -8.0 } else { 8.0 },
+                                        ),
+                                        egui::Align2::RIGHT_CENTER,
+                                        format!("{tag} {v} mV"),
+                                        FontId::monospace(12.0),
+                                        Color32::WHITE,
+                                    );
+                                }
                             }
                         }
                         DRow::One(i) => {
@@ -1594,9 +1621,14 @@ impl super::MyApp {
         self.job_ui.recorder.close();
         let mut ok = true;
         for (f, ts) in by_file {
-            if history::rename_line(&f, &ts, text).is_err() {
+            // Ok(0) = none of those readings were found in the file.
+            if !matches!(history::rename_line(&f, &ts, text), Ok(n) if n > 0) {
                 ok = false;
             }
+        }
+        if !ok {
+            // Show what the files really hold, not the unsaved new name.
+            self.dib_reload_marks();
         }
         self.dib_toast(
             if !ok {
@@ -1769,6 +1801,17 @@ impl super::MyApp {
         let Some(img) = shot else { return };
         self.dib.png_rect = None;
         let ppp = ctx.pixels_per_point();
+        // The window may have resized since the click: keep the crop inside the
+        // screenshot, or the copy would read past the image and close the app.
+        let full = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(img.size[0] as f32 / ppp, img.size[1] as f32 / ppp),
+        );
+        let rect = rect.intersect(full);
+        if !rect.is_positive() || rect.width() * ppp < 1.0 || rect.height() * ppp < 1.0 {
+            self.dib_toast("⚠ Graph not saved – try again", now);
+            return;
+        }
         let region = img.region(&rect, Some(ppp));
         let (w, h) = (region.size[0] as u32, region.size[1] as u32);
         let bytes: Vec<u8> = region.pixels.iter().flat_map(|c| c.to_array()).collect();
@@ -1845,20 +1888,29 @@ impl super::MyApp {
                 .small()
                 .color(Color32::from_gray(110)),
             );
+            if let Some(e) = self.dib.net_err.lock().unwrap().take() {
+                self.dib.toast_pending = Some(e);
+            }
             if let Some(msg) = self.dib.toast_pending.take() {
                 self.dib.toast = Some((msg, now + 8.0));
             }
+            let mut toast_shown = false;
             if let Some((msg, until)) = &self.dib.toast {
                 if now < *until {
                     ui.add_space(20.0);
                     ui.label(RichText::new(msg.clone()).color(Color32::WHITE));
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(300));
+                    toast_shown = true;
                 } else {
                     self.dib.toast = None;
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // While a message shows, hide the file path so the two don't overlap.
+                if toast_shown {
+                    return;
+                }
                 let txt = if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
                     "Pick or add a tool to start recording".to_owned()
                 } else {
@@ -1867,6 +1919,7 @@ impl super::MyApp {
                 let r = ui
                     .add(
                         egui::Label::new(RichText::new(txt).small().color(Color32::from_gray(140)))
+                            .truncate()
                             .sense(Sense::click()),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1887,17 +1940,33 @@ impl super::MyApp {
     }
 
     /// The whole Dibary screen (called instead of the classic one).
+    /// Window closing (any view, including the power-supply view): finish the
+    /// job, mark a clean exit, and let the meter go (SYST:LOC / *RST) so its
+    /// front panel isn't left locked.
+    pub(super) fn app_close_requested(&mut self) {
+        self.job.clean_exit = true;
+        self.job_on_close();
+        let _ = std::fs::remove_file(self.dib_marker());
+        // Let a running network copy finish (up to 10 s) so it isn't cut off.
+        if let Some(h) = self.dib.net_thread.take() {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !h.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        if self.connection_state == super::ConnectionState::Connected {
+            self.disconnect();
+            // Give the meter task a moment to send the release commands.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+
     pub(super) fn show_dibary(&mut self, ui: &mut egui::Ui, connect_now: &mut bool) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.dib_init(&ctx);
         self.dib_apply_view(&ctx);
         self.dib_mini_zoom(&ctx);
-        if ctx.input(|i| i.viewport().close_requested()) {
-            self.job.clean_exit = true;
-            self.job_on_close();
-            let _ = std::fs::remove_file(self.dib_marker());
-        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
             self.dib.settings_open = !self.dib.settings_open;
         }
@@ -2009,7 +2078,7 @@ impl super::MyApp {
             ui.label(RichText::new("⚠ RailMeter didn't close normally last time").color(Color32::from_rgb(0xff, 0xb3, 0x6b)));
             let title = if job::is_misc_id(&wo) { format!("Continue misc job {wo}?") } else { format!("Continue {wo}?") };
             ui.label(RichText::new(title).size(18.0).strong().color(YELLOW));
-            ui.label(format!("{}{} readings saved today{}", if dev.is_empty() { String::new() } else { format!("{dev} · ") }, rows, if last.is_empty() { String::new() } else { format!(" · last {}", &last[11.min(last.len())..16.min(last.len())]) }));
+            ui.label(format!("{}{} readings saved today{}", if dev.is_empty() { String::new() } else { format!("{dev} · ") }, rows, if last.is_empty() { String::new() } else { format!(" · last {}", last.get(11..16).unwrap_or("")) }));
             ui.label(RichText::new("Nothing was lost: every reading was already in the file. Continue keeps writing to the same file.").small().color(DIM));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -2772,11 +2841,12 @@ impl super::MyApp {
             let (enter, esc) =
                 ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
             if enter && pick.is_none() {
-                pick = Some(if q.trim().is_empty() {
-                    String::new()
+                // Enter with no match does nothing (doesn't silently switch to "All jobs").
+                pick = if q.trim().is_empty() {
+                    Some(String::new())
                 } else {
-                    list.first().map(|j| j.wo.clone()).unwrap_or_default()
-                });
+                    list.first().map(|j| j.wo.clone())
+                };
             }
             if let Some(p) = pick {
                 self.dib.hw.job = p;

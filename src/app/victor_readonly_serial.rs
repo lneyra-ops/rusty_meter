@@ -214,20 +214,22 @@ fn finish_labeled_capture(cap: ActiveCapture, debug: bool, status: &CaptureSide)
     }
 }
 
+/// Read everything currently available. The bool is true when the port
+/// reported EOF (`Ok(0)`), i.e. the device was unplugged / closed.
 fn drain_readable_serial(
     serial: &mut mio_serial::SerialStream,
     readbuf: &mut [u8],
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(Vec<u8>, bool)> {
     let mut chunk = Vec::new();
     loop {
         match serial.read(readbuf) {
-            Ok(0) => break,
+            Ok(0) => return Ok((chunk, true)),
             Ok(count) => chunk.extend_from_slice(&readbuf[..count]),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
             Err(e) => return Err(e),
         }
     }
-    Ok(chunk)
+    Ok((chunk, false))
 }
 
 struct SerialReader {
@@ -268,22 +270,31 @@ impl SerialReader {
                 match poll.poll(&mut events, Some(Duration::from_millis(IDLE_POLL_MS))) {
                     Ok(()) => {
                         for event in events.iter() {
-                            if !event.is_readable() {
-                                continue;
-                            }
-                            match drain_readable_serial(&mut serial, &mut readbuf) {
-                                Ok(chunk) if chunk.is_empty() => {}
-                                Ok(chunk) => {
-                                    if bytes_tx.blocking_send(chunk).is_err() {
+                            let mut disconnected = event.is_read_closed() || event.is_error();
+                            if event.is_readable() {
+                                match drain_readable_serial(&mut serial, &mut readbuf) {
+                                    Ok((chunk, eof)) => {
+                                        if eof {
+                                            disconnected = true;
+                                        }
+                                        if !chunk.is_empty()
+                                            && bytes_tx.blocking_send(chunk).is_err()
+                                        {
+                                            let _ = poll.registry().deregister(&mut serial);
+                                            return;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        eprintln!("Victor serial read error: {e}");
                                         let _ = poll.registry().deregister(&mut serial);
                                         return;
                                     }
                                 }
-                                Err(e) => {
-                                    eprintln!("Victor serial read error: {e}");
-                                    let _ = poll.registry().deregister(&mut serial);
-                                    return;
-                                }
+                            }
+                            if disconnected {
+                                eprintln!("Victor serial disconnected");
+                                let _ = poll.registry().deregister(&mut serial);
+                                return;
                             }
                         }
                     }
@@ -309,8 +320,16 @@ impl SerialReader {
     }
 
     async fn shutdown(self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = self.reader_handle.await;
+        let Self {
+            bytes_rx,
+            reader_handle,
+            stop,
+        } = self;
+        stop.store(true, Ordering::Release);
+        // Drop the receiver first so a reader blocked in blocking_send on a
+        // full channel is released instead of wedging the join below.
+        drop(bytes_rx);
+        let _ = reader_handle.await;
     }
 }
 

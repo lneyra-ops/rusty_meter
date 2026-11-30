@@ -488,40 +488,60 @@ fn parse_data_line(line: &str) -> Option<Victor86bcdCaptureRow> {
     let duration_ms: u64 = tail[0].parse().ok()?;
     let _byte_count: usize = tail[1].parse().ok()?;
     let raw = parse_hex_field(tail[2]);
-    let mut parts: Vec<&str> = prefix.split(',').collect();
-    while parts.last().is_some_and(|s| s.is_empty()) {
-        parts.pop();
-    }
+    // Quote-aware split; an empty trailing notes field is still field #10.
+    let parts = split_csv_fields(prefix);
     if parts.len() < 10 {
         return None;
     }
-    let function = parse_function_label(parts[1]);
-    let notes = if parts.len() >= 10 {
-        parts[9].to_owned()
-    } else {
-        String::new()
-    };
+    let function = parse_function_label(&parts[1]);
+    let notes = parts[9].clone();
     let context = Victor86bcdCaptureContext {
         function,
-        unit: parse_unit_label(parts[2]).unwrap_or_else(|| function.default_unit()),
-        dp_mode: parse_dp_mode_label(parts[3]),
+        unit: parse_unit_label(&parts[2]).unwrap_or_else(|| function.default_unit()),
+        dp_mode: parse_dp_mode_label(&parts[3]),
         display: LcdDisplay {
             digits: [
-                parse_lcd_digit_field(parts[4])?,
-                parse_lcd_digit_field(parts[5])?,
-                parse_lcd_digit_field(parts[6])?,
-                parse_lcd_digit_field(parts[7])?,
+                parse_lcd_digit_field(&parts[4])?,
+                parse_lcd_digit_field(&parts[5])?,
+                parse_lcd_digit_field(&parts[6])?,
+                parse_lcd_digit_field(&parts[7])?,
             ],
-            dp_after: parse_dp_after_field(parts[8])?,
+            dp_after: parse_dp_after_field(&parts[8])?,
         },
         notes,
     };
     Some(Victor86bcdCaptureRow {
-        timestamp: parts[0].to_owned(),
+        timestamp: parts[0].clone(),
         context,
         duration_ms,
         raw,
     })
+}
+
+/// Split one CSV record on commas, honouring `"quoted, fields"` and `""` escapes
+/// (the inverse of `csv_field`).
+fn split_csv_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if in_quotes => {
+                if chars.peek() == Some(&'"') {
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+            '"' if cur.is_empty() => in_quotes = true,
+            ',' if !in_quotes => fields.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    fields.push(cur);
+    fields
 }
 
 fn split_tail_fields(line: &str, n: usize) -> Option<(&str, Vec<&str>)> {
@@ -699,5 +719,39 @@ mod tests {
             default_samples_path(),
             PathBuf::from("data/victor_serial/victor_serial_samples.csv")
         );
+    }
+
+    fn roundtrip_notes(notes: &str) -> Victor86bcdCaptureRow {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("samples.csv");
+        let context = Victor86bcdCaptureContext {
+            function: Victor86bcdCaptureFunction::Vdc,
+            unit: Victor86bcdCaptureUnit::mV,
+            dp_mode: Victor86bcdCaptureDpMode::Manual,
+            display: LcdDisplay {
+                digits: [LcdDigit::D0, LcdDigit::D0, LcdDigit::D0, LcdDigit::D0],
+                dp_after: Some(1),
+            },
+            notes: notes.to_owned(),
+        };
+        append_labeled_capture(&path, &context, 250, &[0x01, 0x02]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let rows = parse_samples_csv(&text);
+        assert_eq!(rows.len(), 1, "row dropped for notes {notes:?}");
+        assert_eq!(rows[0].context, context);
+        assert_eq!(rows[0].duration_ms, 250);
+        assert_eq!(rows[0].raw, vec![0x01, 0x02]);
+        rows.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn empty_notes_round_trip() {
+        assert_eq!(roundtrip_notes("").context.notes, "");
+    }
+
+    #[test]
+    fn notes_with_comma_and_quote_round_trip() {
+        let n = "said \"hi\", then, left";
+        assert_eq!(roundtrip_notes(n).context.notes, n);
     }
 }

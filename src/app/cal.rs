@@ -97,10 +97,10 @@ impl Tool {
     /// Days until the next calibration is due (negative = overdue). None = never calibrated.
     pub fn due_in(&self, today: chrono::NaiveDate) -> Option<i64> {
         let last = self.sessions.last()?;
-        let d =
-            chrono::NaiveDate::parse_from_str(&last.date[..10.min(last.date.len())], "%Y-%m-%d")
-                .ok()?;
-        Some((d + chrono::Duration::days(self.every_days as i64) - today).num_days())
+        // hand-edited files: never slice blindly / overflow
+        let d = chrono::NaiveDate::parse_from_str(last.date.get(..10)?, "%Y-%m-%d").ok()?;
+        let due = d.checked_add_signed(chrono::Duration::try_days(self.every_days as i64)?)?;
+        Some((due - today).num_days())
     }
 }
 
@@ -116,16 +116,45 @@ pub fn tools_path(folder: &Path) -> PathBuf {
     folder.join("calibration").join("tools.json")
 }
 
-pub fn load_tools(folder: &Path) -> Vec<Tool> {
-    std::fs::read_to_string(tools_path(folder))
+/// A temperature reading that can be recorded: finite and not a meter
+/// overload / open sentinel (1e9 and bigger).
+pub fn usable_temp(v: f64) -> bool {
+    v.is_finite() && v.abs() < crate::helpers::METER_OVERLOAD_VALUE
+}
+
+/// Parse a typed temperature; rejects nan / inf / empty.
+pub fn parse_temp(s: &str) -> Option<f64> {
+    s.trim()
+        .trim_end_matches("°C")
+        .trim()
+        .parse::<f64>()
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .filter(|v| v.is_finite())
+}
+
+pub fn load_tools(folder: &Path) -> Vec<Tool> {
+    let p = tools_path(folder);
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return Vec::new();
+    };
+    match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => {
+            // keep the unreadable file so the next save cannot overwrite it
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let bad = p.with_extension(format!("json.bad-{stamp}"));
+            let _ = std::fs::rename(&p, bad);
+            Vec::new()
+        }
+    }
 }
 
 pub fn save_tools(folder: &Path, tools: &[Tool]) -> std::io::Result<()> {
     let p = tools_path(folder);
     std::fs::create_dir_all(p.parent().unwrap())?;
+    if p.exists() {
+        let _ = std::fs::copy(&p, p.with_extension("json.bak"));
+    }
     let tmp = p.with_extension("json.tmp");
     std::fs::write(
         &tmp,
@@ -144,6 +173,10 @@ pub struct Heat {
     /// (since, value it settled at)
     pub stable_since: Option<(f64, f64)>,
     pub stable_at: Option<f64>,
+    /// Set once a reading below the target band was seen. "Reached" only counts
+    /// after this, so a tool that starts hot (cooling down to the target) does
+    /// not report an instant "reached" and a bogus overshoot from its start temp.
+    pub below_seen: bool,
 }
 
 impl Heat {
@@ -155,10 +188,19 @@ impl Heat {
         if !t.is_finite() {
             return;
         }
-        if self.reached.is_none() && t >= self.set - tol {
+        if t < self.set - tol {
+            self.below_seen = true;
+        }
+        // Heating: reached when it climbs to the target. Cooling down from a
+        // hotter point: reached once it is back within tolerance (no overshoot
+        // is counted for a cool-down, so the start temperature isn't a "peak").
+        if self.reached.is_none()
+            && ((self.below_seen && t >= self.set - tol)
+                || (!self.below_seen && (t - self.set).abs() <= tol))
+        {
             self.reached = Some(now - self.start);
         }
-        if self.reached.is_some() {
+        if self.reached.is_some() && self.below_seen {
             self.peak = self.peak.max(t);
         }
         // stable: within ±1 °C of where it settles for 10 s
@@ -178,7 +220,13 @@ impl Heat {
     }
 
     pub fn overshoot(&self) -> Option<f64> {
-        self.reached.map(|_| (self.peak - self.set).max(0.0))
+        self.reached.map(|_| {
+            if self.peak.is_finite() && self.peak > f64::MIN {
+                (self.peak - self.set).max(0.0)
+            } else {
+                0.0
+            }
+        })
     }
 }
 
@@ -377,15 +425,7 @@ impl super::MyApp {
                     .desired_width(70.0),
             );
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                if let Ok(v) = self
-                    .dib
-                    .cal
-                    .other
-                    .trim()
-                    .trim_end_matches("°C")
-                    .trim()
-                    .parse::<f64>()
-                {
+                if let Some(v) = parse_temp(&self.dib.cal.other) {
                     self.cal_pick_set(v);
                 }
             }
@@ -530,7 +570,7 @@ impl super::MyApp {
             let r = ui
                 .add_enabled(stable && set.is_some(), b)
                 .on_disabled_hover_text("Waits until the reading is stable (±1 °C for 10 s)");
-            if r.clicked() {
+            if r.clicked() && usable_temp(meas) {
                 let h = self.dib.cal.heat.clone().unwrap_or_default();
                 let p = CalPoint {
                     set: set.unwrap_or(0.0),
@@ -885,7 +925,7 @@ impl super::MyApp {
         if save {
             let mut list: Vec<f64> = temps
                 .split([',', ' ', ';'])
-                .filter_map(|x| x.trim().parse().ok())
+                .filter_map(parse_temp)
                 .collect();
             list.sort_by(|a, b| a.total_cmp(b));
             list.dedup();
@@ -940,6 +980,81 @@ mod tests {
         assert!(h.reached.is_some_and(|r| (19.0..=20.0).contains(&r)));
         assert!(h.stable_at.is_some_and(|s| s >= 34.0));
         assert!((h.overshoot().unwrap() - 8.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn heat_cooling_down_reaches_without_false_overshoot() {
+        let mut h = Heat {
+            set: 200.0,
+            peak: f64::MIN,
+            ..Default::default()
+        };
+        h.feed(0.0, 300.0, 5.0);
+        h.feed(1.0, 280.0, 5.0);
+        assert!(h.reached.is_none() && h.overshoot().is_none());
+        h.feed(2.0, 203.0, 5.0);
+        assert_eq!(h.reached, Some(2.0));
+        assert_eq!(h.overshoot(), Some(0.0));
+        // and it can still become stable
+        for i in 3..20 {
+            h.feed(i as f64, 202.0, 5.0);
+        }
+        assert!(h.stable_at.is_some());
+    }
+
+    #[test]
+    fn nan_and_overload_not_recordable_and_not_parsed() {
+        assert!(!usable_temp(f64::NAN));
+        assert!(!usable_temp(f64::INFINITY));
+        assert!(!usable_temp(1e9));
+        assert!(usable_temp(350.2));
+        assert_eq!(parse_temp("nan"), None);
+        assert_eq!(parse_temp("inf"), None);
+        assert_eq!(parse_temp(" 350 °C"), Some(350.0));
+    }
+
+    #[test]
+    fn bad_tools_json_is_renamed_and_save_keeps_bak() {
+        let dir = std::env::temp_dir().join(format!("rm_cal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = tools_path(&dir);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{ not json").unwrap();
+        assert!(load_tools(&dir).is_empty());
+        assert!(!p.exists());
+        let bad = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains("tools.json.bad-"));
+        assert!(bad);
+        let t = vec![Tool {
+            id: 1,
+            name: "a".into(),
+            ..Default::default()
+        }];
+        save_tools(&dir, &t).unwrap();
+        save_tools(&dir, &t).unwrap();
+        assert!(p.with_extension("json.bak").exists());
+        assert_eq!(load_tools(&dir), t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn due_in_survives_garbage_dates() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
+        for d in ["", "é", "2026", "ééééééééééé", "9999-12-31 00:00"] {
+            let mut t = Tool {
+                every_days: u32::MAX,
+                ..Default::default()
+            };
+            t.sessions.push(CalSession {
+                date: d.into(),
+                points: vec![],
+                offset: 0.0,
+                passed: true,
+            });
+            let _ = t.due_in(today);
+        }
     }
 
     #[test]
