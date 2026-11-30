@@ -494,7 +494,8 @@ mod tests {
     #[test]
     fn lock_is_visible_to_another_open_and_released_on_drop() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("rustymeter-bench-psu");
+        // Same folder the app uses (on Windows eframe adds a "data" level).
+        let dir = slug_dir(root.path(), "bench-psu");
         fs::create_dir_all(&dir).unwrap();
         let file = OpenOptions::new()
             .read(true)
