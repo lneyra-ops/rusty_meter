@@ -1949,6 +1949,13 @@ impl super::MyApp {
     /// job, mark a clean exit, and let the meter go (SYST:LOC / *RST) so its
     /// front panel isn't left locked.
     pub(super) fn app_close_requested(&mut self) {
+        // Release the meter first, so COM port is free right away for the
+        // next RailMeter window (it auto-connects on start).
+        if self.connection_state == super::ConnectionState::Connected {
+            self.disconnect();
+            // Give the meter task a moment to send the release commands.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         self.job.clean_exit = true;
         self.job_on_close();
         let _ = std::fs::remove_file(self.dib_marker());
@@ -1958,11 +1965,6 @@ impl super::MyApp {
             while !h.is_finished() && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-        }
-        if self.connection_state == super::ConnectionState::Connected {
-            self.disconnect();
-            // Give the meter task a moment to send the release commands.
-            std::thread::sleep(std::time::Duration::from_millis(300));
         }
     }
 

@@ -952,8 +952,28 @@ impl super::MyApp {
             self.plot_dock_state = DockState::new(tabs);
             if self.connect_on_startup {
                 connect_now = true;
+                let now = ui.ctx().input(|i| i.time);
+                self.auto_connect_until = now + 20.0;
+                self.auto_connect_last = now;
             }
             self.is_init = true;
+        }
+        // Startup connect failed (port busy / meter not ready): try again every
+        // 2 s for up to 20 s, then leave it to the Connect button.
+        if self.auto_connect_until > 0.0 {
+            let now = ui.ctx().input(|i| i.time);
+            if self.connection_state == super::ConnectionState::Connected
+                || now > self.auto_connect_until
+            {
+                self.auto_connect_until = 0.0;
+            } else if self.connection_state == super::ConnectionState::Disconnected
+                && now - self.auto_connect_last >= 2.0
+            {
+                self.auto_connect_last = now;
+                connect_now = true;
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
         }
 
         // Victor 86B/C/D serial: LCD text + mode from DM1107 frames (read-only, no SCPI ranges)

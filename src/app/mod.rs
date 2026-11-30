@@ -376,6 +376,13 @@ pub struct MyApp {
     /// Set when the meter task ended on its own (cable pulled / no reply).
     #[serde(skip)]
     meter_lost: bool,
+    /// "Connect on startup": keep retrying until this UI time (s), because the
+    /// port can still be held for a moment by a RailMeter window that's closing,
+    /// or the USB meter can still be waking up.
+    #[serde(skip)]
+    auto_connect_until: f64,
+    #[serde(skip)]
+    auto_connect_last: f64,
     #[serde(skip)]
     last_record_time: f64, // Track last recording time for fixed interval
     graph_config: graph::GraphConfig, // Graph configuration
@@ -606,6 +613,8 @@ impl Default for MyApp {
             connection_error: None,                          // No error initially
             last_sample_time: 0.0,
             meter_lost: false,
+            auto_connect_until: 0.0,
+            auto_connect_last: 0.0,
             cmd_backlog: VecDeque::new(),
             meas_count: 0,         // Initialize measurement counter
             last_record_time: 0.0, // Initialize last recording time
@@ -1172,6 +1181,7 @@ impl MyApp {
     // Method to handle disconnection
     fn disconnect(&mut self) {
         self.cmd_backlog.clear();
+        self.auto_connect_until = 0.0; // a manual Disconnect stops startup retries
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(()); // Signal the serial task to shut down
         }
