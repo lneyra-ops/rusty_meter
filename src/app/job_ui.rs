@@ -41,6 +41,13 @@ pub struct JobUi {
 }
 
 impl super::MyApp {
+    /// Readings are only saved to a file for a work order or a Misc job (and
+    /// for temperature calibration, which has its own file). Without a job the
+    /// readings and Marks are only on screen and are gone when the app closes.
+    pub(super) fn job_saves(&self) -> bool {
+        !self.job.wo.is_empty() || self.metermode == MeterMode::Temp
+    }
+
     /// Current recording file for the open job.
     pub(super) fn job_csv_path(&self) -> std::path::PathBuf {
         if self.metermode == MeterMode::Temp {
@@ -94,7 +101,7 @@ impl super::MyApp {
 
     /// Write one row now (auto or mark). Errors show in the header.
     pub(super) fn job_write(&mut self, kind: &'static str, line: &str, note: &str) {
-        if !self.curr_meas.is_finite() || self.scpi_is_psu {
+        if !self.curr_meas.is_finite() || self.scpi_is_psu || !self.job_saves() {
             return;
         }
         let row = self.job_row(kind, line, note);
@@ -590,7 +597,9 @@ impl super::MyApp {
                         return;
                     }
                     let path = self.job_csv_path();
-                    let name = if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
+                    let name = if (self.metermode == MeterMode::Temp && self.cal_tool().is_none())
+                        || !self.job_saves()
+                    {
                         String::new()
                     } else {
                         path.file_name()
@@ -621,6 +630,12 @@ impl super::MyApp {
                             RichText::new(format!("⚠ Can't write the file: {err}"))
                                 .size(13.0)
                                 .color(RED),
+                        );
+                    } else if !self.job_saves() {
+                        ui.label(
+                            RichText::new("not saving – no work order or Misc job")
+                                .size(13.0)
+                                .color(DIM),
                         );
                     } else if !self.job.rec_on {
                         ui.label(

@@ -415,10 +415,12 @@ impl Recorder {
             self.dirty_at = Some(std::time::Instant::now());
         }
         if row.kind == "mark" {
-            self.save(true);
-        } else {
-            self.tick();
+            // Save right away, but in the background: waiting for the whole
+            // day's file to be rewritten made the app stutter on every Mark.
+            let now = std::time::Instant::now();
+            self.dirty_at = Some(now.checked_sub(SAVE_EVERY).unwrap_or(now));
         }
+        self.tick();
         match &self.last_error {
             Some(e) if self.saved_part2 == 0 && self.saved < self.rows.len() => {
                 Err(io::Error::other(e.clone()))

@@ -566,15 +566,15 @@ impl super::MyApp {
         self.job_write("mark", &line, &note);
         let row = self.job_row_pub("mark", &line, &note);
         // the exact time saved in the file, so renaming finds this row later
-        let (ts, ts_raw) = self
-            .job_ui
-            .recorder
-            .last_written
-            .clone()
-            .unwrap_or_else(|| {
-                let t = chrono::Local::now().naive_local();
-                (t, t.format(history::TS_FMT).to_string())
-            });
+        let written = if self.job_saves() {
+            self.job_ui.recorder.last_written.clone()
+        } else {
+            None // not saved (no job): use the time now, not an older saved row
+        };
+        let (ts, ts_raw) = written.unwrap_or_else(|| {
+            let t = chrono::Local::now().naive_local();
+            (t, t.format(history::TS_FMT).to_string())
+        });
         self.dib.marks.insert(
             0,
             Mark {
@@ -2003,6 +2003,8 @@ impl super::MyApp {
                 }
                 let txt = if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
                     "Pick or add a tool to start recording".to_owned()
+                } else if !self.job_saves() {
+                    "Not saving – start a work order or Misc job to keep readings".to_owned()
                 } else {
                     format!("Saving to {}", self.job_csv_path().display())
                 };
@@ -3035,18 +3037,34 @@ fn os_work_area(center: egui::Pos2, ppp: f32) -> Option<egui::Rect> {
 }
 
 /// Short "saved" sound for every Mark (built into the app, plays on Windows).
+/// Played on its own thread, one after another, so back-to-back Marks each get
+/// their sound and nothing on screen waits for it.
 fn play_saved_sound() {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-        static WAV: &[u8] = include_bytes!("../../assets/saved.wav");
-        // SAFETY: WAV is a static, complete .wav file kept alive for the program's life.
-        unsafe {
-            PlaySoundW(
-                WAV.as_ptr().cast(),
-                std::ptr::null_mut(),
-                SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-            );
-        }
+        use std::sync::OnceLock;
+        use std::sync::mpsc::{Sender, channel};
+        static PLAYER: OnceLock<std::sync::Mutex<Sender<()>>> = OnceLock::new();
+        let tx = PLAYER.get_or_init(|| {
+            let (tx, rx) = channel::<()>();
+            std::thread::spawn(move || {
+                use windows_sys::Win32::Media::Audio::{
+                    PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC,
+                };
+                static WAV: &[u8] = include_bytes!("../../assets/saved.wav");
+                while rx.recv().is_ok() {
+                    // SAFETY: WAV is a static, complete .wav file.
+                    unsafe {
+                        PlaySoundW(
+                            WAV.as_ptr().cast(),
+                            std::ptr::null_mut(),
+                            SND_MEMORY | SND_SYNC | SND_NODEFAULT,
+                        );
+                    }
+                }
+            });
+            std::sync::Mutex::new(tx)
+        });
+        let _ = tx.lock().unwrap().send(());
     }
 }
