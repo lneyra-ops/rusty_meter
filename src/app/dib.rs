@@ -303,6 +303,10 @@ impl super::MyApp {
         // the mini window is as tall as the screen it is on (minus the taskbar)
         let zoom = ctx.zoom_factor();
         let monitor = ctx.input(|i| i.viewport().monitor_size);
+        // Usable area (no taskbar / PowerToys Dock). Window sizes below are the
+        // inside of the window, so leave ~40 pt for the title bar and a gap.
+        let work = work_area(ctx);
+        let room = work.map(|w| Vec2::new(w.width() - 16.0, w.height() - 40.0));
         // Re-size only when the window kind changes (not on every screen-size report:
         // those move with the mini window's zoom and would fight it).
         let want = (self.job.mini, self.job.pinned, self.job.compact, 0);
@@ -337,23 +341,22 @@ impl super::MyApp {
         } else {
             Vec2::new(1100.0, 560.0)
         };
-        let min = match monitor {
-            Some(m) => Vec2::new(min.x.min(m.x - 16.0), min.y.min(m.y - 92.0)),
+        let min = match room {
+            Some(m) => Vec2::new(min.x.min(m.x), min.y.min(m.y)),
             None => min,
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
         if first && !mini {
             // keep the size Windows remembered, unless it no longer fits this screen
-            if let (Some(m), Some(r)) = (monitor, ctx.input(|i| i.viewport().inner_rect)) {
-                if r.width() > m.x - 16.0 || r.height() > m.y - 92.0 || r.width() < min.x {
-                    let fit = Vec2::new(
-                        r.width().max(min.x).min(m.x - 16.0),
-                        r.height().min(m.y - 92.0),
-                    );
+            if let (Some(m), Some(w), Some(r)) =
+                (room, work, ctx.input(|i| i.viewport().inner_rect))
+            {
+                let outer_top = ctx.input(|i| i.viewport().outer_rect).map(|o| o.top());
+                let under_dock = outer_top.is_some_and(|t| t < w.top() - 1.0);
+                if r.width() > m.x || r.height() > m.y || r.width() < min.x || under_dock {
+                    let fit = Vec2::new(r.width().max(min.x).min(m.x), r.height().min(m.y));
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                        0.0, 0.0,
-                    )));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(w.min));
                 }
             }
             return;
@@ -366,8 +369,8 @@ impl super::MyApp {
             if compact {
                 Vec2::new(480.0, 260.0)
             } else {
-                // taskbar (~48) + title bar (~32) + a small gap
-                let h = monitor.map(|m| m.y - 92.0).unwrap_or(900.0).max(480.0);
+                // full height of the usable area (taskbar and docks left free)
+                let h = room.map(|m| m.y).unwrap_or(900.0).max(480.0);
                 Vec2::new(480.0, h)
             }
         } else {
@@ -377,20 +380,22 @@ impl super::MyApp {
                 .map(|(w, h)| Vec2::new(w, h))
                 .unwrap_or(Vec2::new(1440.0, 940.0));
             // never bigger than the screen (e.g. a 14" laptop at 150 %)
-            match monitor {
-                Some(m) => Vec2::new(want.x.min(m.x - 16.0), want.y.min(m.y - 92.0)),
+            match room {
+                Some(m) => Vec2::new(want.x.min(m.x), want.y.min(m.y)),
                 None => want,
             }
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         self.dib.sized_at = ctx.input(|i| i.time);
         if mini && !compact {
-            // start at the top of the screen so the whole window is visible
-            if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
-                if r.top() > 0.0 {
+            // start at the top of the usable area (below a top dock) so the
+            // whole window is visible
+            if let (Some(r), Some(w)) = (ctx.input(|i| i.viewport().outer_rect), work) {
+                if (r.top() - w.top()).abs() > 1.0 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                        r.left(),
-                        0.0,
+                        r.left()
+                            .clamp(w.left(), (w.right() - r.width()).max(w.left())),
+                        w.top(),
                     )));
                 }
             }
@@ -2107,16 +2112,13 @@ impl super::MyApp {
             return;
         }
         // Its own window, centered on the screen RailMeter is on.
-        let (outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
-        let mon = monitor.unwrap_or(Vec2::new(1920.0, 1080.0));
-        let size = Vec2::new(460.0, (mon.y - 140.0).clamp(360.0, 900.0));
-        let origin = outer
-            .map(|r| {
-                let c = r.center();
-                egui::pos2((c.x / mon.x).floor() * mon.x, (c.y / mon.y).floor() * mon.y)
-            })
-            .unwrap_or(egui::Pos2::ZERO);
-        let pos = origin + (mon - size) / 2.0;
+        // Centered in the usable area (below a top dock, above the taskbar).
+        let work = work_area(ctx).unwrap_or(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(1920.0, 1020.0),
+        ));
+        let size = Vec2::new(460.0, (work.height() - 80.0).clamp(360.0, 900.0));
+        let pos = work.min + (work.size() - size) / 2.0;
         let mut builder = egui::ViewportBuilder::default()
             .with_title("RailMeter · Settings")
             .with_icon(crate::app_icon())
@@ -2892,4 +2894,55 @@ fn open_in_file_manager(p: &std::path::Path) {
     let _ = std::process::Command::new("open").arg(p).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+}
+
+/// The usable part of the screen the window is on (in points), without the
+/// taskbar and docks that reserve space (e.g. the PowerToys Command Palette
+/// Dock at the top). Falls back to the whole monitor minus room for a bottom
+/// taskbar when Windows can't tell us.
+pub(super) fn work_area(ctx: &egui::Context) -> Option<egui::Rect> {
+    let (outer, monitor, ppp) = ctx.input(|i| {
+        (
+            i.viewport().outer_rect,
+            i.viewport().monitor_size,
+            i.viewport().native_pixels_per_point.unwrap_or(1.0),
+        )
+    });
+    #[cfg(windows)]
+    {
+        if let Some(r) = os_work_area(outer.map(|r| r.center()).unwrap_or_default(), ppp) {
+            return Some(r);
+        }
+    }
+    let _ = (outer, ppp);
+    monitor.map(|m| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(m.x, m.y - 60.0)))
+}
+
+#[cfg(windows)]
+fn os_work_area(center: egui::Pos2, ppp: f32) -> Option<egui::Rect> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    };
+    let pt = POINT {
+        x: (center.x * ppp) as i32,
+        y: (center.y * ppp) as i32,
+    };
+    // SAFETY: plain Win32 calls with a correctly sized MONITORINFO.
+    unsafe {
+        let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if mon.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut info) == 0 {
+            return None;
+        }
+        let w = info.rcWork;
+        Some(egui::Rect::from_min_max(
+            egui::pos2(w.left as f32 / ppp, w.top as f32 / ppp),
+            egui::pos2(w.right as f32 / ppp, w.bottom as f32 / ppp),
+        ))
+    }
 }

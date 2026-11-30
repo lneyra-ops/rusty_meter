@@ -3627,6 +3627,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "wasm-bindgen-futures",
+ "windows-sys 0.61.2",
  "winres",
  "xlsxwriter",
 ]

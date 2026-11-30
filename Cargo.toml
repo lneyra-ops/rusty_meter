@@ -58,6 +58,10 @@ path = "src/bin/victor_86bcd_explore.rs"
 name = "rusty-meter-mcp"
 path = "src/bin/rusty_meter_mcp.rs"
 
+[target.'cfg(windows)'.dependencies]
+# usable screen area (taskbar / PowerToys Dock excluded) for window placement
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
+
 [build-dependencies]
 # for windows icon embedding
 winres = "0.1"
