@@ -55,10 +55,14 @@ pub fn format_measurement(
     let mut display_value = value;
     let mut display_unit = meter_mode.default_unit().to_string();
 
-    // Adjust value and unit based on mode and magnitude
+    // Adjust value and unit based on mode and magnitude. The unit follows the
+    // OWON XDM ranges, so the app shows the same unit as the meter's screen:
+    // V: 50 mV / 500 mV / 5 V …, Ω: 500 Ω / 5 kΩ … 50 MΩ (never mΩ),
+    // A: 500 µA / 5 mA … 500 mA / 5 A, F: 50 nF / 500 nF / 5 µF … 50 mF.
+    // A range reads up to 10 % over its size, hence the 550 / 0.55 limits.
     if auto_scale_units {
         match meter_mode {
-            MeterMode::Vdc | MeterMode::Vac if abs_value < 1.0 => {
+            MeterMode::Vdc | MeterMode::Vac if abs_value < 0.55 => {
                 display_value = value * 1000.0;
                 display_unit = if matches!(meter_mode, MeterMode::Vdc) {
                     "mVDC"
@@ -67,7 +71,7 @@ pub fn format_measurement(
                 }
                 .to_string();
             }
-            MeterMode::Adc | MeterMode::Aac if abs_value < 1.0 => {
+            MeterMode::Adc | MeterMode::Aac if abs_value < 0.55 => {
                 display_value = value * 1000.0;
                 display_unit = if matches!(meter_mode, MeterMode::Adc) {
                     "mADC"
@@ -76,23 +80,20 @@ pub fn format_measurement(
                 }
                 .to_string();
             }
-            MeterMode::Res | MeterMode::Fres | MeterMode::Cont => {
-                if abs_value >= 1_000_000.0 {
+            MeterMode::Res | MeterMode::Fres => {
+                if abs_value >= 550_000.0 {
                     display_value = value / 1_000_000.0;
                     display_unit = "MOhm".to_string();
-                } else if abs_value >= 1_000.0 {
+                } else if abs_value >= 550.0 {
                     display_value = value / 1_000.0;
                     display_unit = "kOhm".to_string();
-                } else if abs_value < 1.0 && abs_value > 0.0 {
-                    display_value = value * 1000.0;
-                    display_unit = "mOhm".to_string();
                 }
             }
             MeterMode::Cap => {
-                if abs_value >= 0.001 {
+                if abs_value >= 0.000_55 {
                     display_value = value * 1000.0;
                     display_unit = "mF".to_string();
-                } else if abs_value >= 0.000_001 {
+                } else if abs_value >= 0.000_000_55 {
                     display_value = value * 1_000_000.0;
                     display_unit = "μF".to_string();
                 } else if abs_value > 0.0 {
@@ -185,5 +186,28 @@ mod tests {
         let (text, unit) = format_measurement(1e9, 10, 1e12, 1e-6, &MeterMode::Freq, true, None);
         assert_ne!(text, "OVERLOAD");
         assert_eq!(unit, "Hz");
+    }
+}
+
+#[cfg(test)]
+mod meter_unit_tests {
+    use super::*;
+    fn unit(v: f64, m: MeterMode) -> String {
+        format_measurement(v, 8, 1e9, 1e-9, &m, true, None).1
+    }
+    #[test]
+    fn units_match_the_owon_ranges() {
+        // never milliohms: the meter shows 1.12 Ω, not 1117 mΩ
+        assert_eq!(unit(1.1177, MeterMode::Res), MeterMode::Res.default_unit());
+        assert_eq!(unit(0.05, MeterMode::Res), MeterMode::Res.default_unit());
+        assert_eq!(unit(499.0, MeterMode::Res), MeterMode::Res.default_unit());
+        assert_eq!(unit(600.0, MeterMode::Res), "kOhm");
+        assert_eq!(unit(2.2e6, MeterMode::Res), "MOhm");
+        assert_eq!(unit(1.4, MeterMode::Cont), MeterMode::Cont.default_unit());
+        // 0.94 V is on the 5 V range → V; 0.4 V on the 500 mV range → mV
+        assert_eq!(unit(0.942, MeterMode::Vdc), MeterMode::Vdc.default_unit());
+        assert_eq!(unit(0.4, MeterMode::Vdc), "mVDC");
+        assert_eq!(unit(0.8e-6, MeterMode::Cap), "μF");
+        assert_eq!(unit(0.3e-6, MeterMode::Cap), "nF");
     }
 }
