@@ -74,11 +74,17 @@ pub fn read_file(path: &Path) -> Vec<Rec> {
 /// be opened / parsed (not a workbook, no "Readings" sheet), so callers can
 /// avoid overwriting a file they could not read.
 pub fn try_read_file(path: &Path) -> io::Result<Vec<Rec>> {
-    if is_xlsx(path) {
-        try_read_xlsx(path)
+    let mut rows = if is_xlsx(path) {
+        try_read_xlsx(path)?
     } else {
-        Ok(read_csv(path))
-    }
+        read_csv(path)
+    };
+    // Files list the newest reading first (older versions oldest first): the
+    // app always works oldest → newest, so put them back in time order.
+    // Reverse first so rows saved in the same millisecond keep their order.
+    rows.reverse();
+    rows.sort_by(|a, b| a.ts_raw.cmp(&b.ts_raw));
+    Ok(rows)
 }
 
 fn read_csv(path: &Path) -> Vec<Rec> {
@@ -239,7 +245,7 @@ fn write_csv(path: &Path, rows: &[Rec]) -> io::Result<()> {
         "device",
     ])
     .map_err(io_err)?;
-    for r in rows {
+    for r in rows.iter().rev() {
         let v = if r.value.is_finite() {
             format!("{}", r.value)
         } else {
@@ -274,7 +280,8 @@ fn write_xlsx(path: &Path, rows: &[Rec]) -> io::Result<()> {
         ws.set_column(0, 0, 23.0, None).map_err(io_err)?;
         ws.set_column(5, 8, 16.0, None).map_err(io_err)?;
         ws.set_column(9, 10, 20.0, None).map_err(io_err)?;
-        for (i, r) in rows.iter().enumerate() {
+        // newest reading on top
+        for (i, r) in rows.iter().rev().enumerate() {
             let row = 1 + i as u32;
             match r.ts {
                 Some(t) => {
@@ -357,6 +364,43 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn newest_reading_is_on_top_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("BMP-WO-000001_X_2026-11-30.xlsx");
+        let mk = |ts: &str, v: f64| {
+            let t = NaiveDateTime::parse_from_str(ts, TS_FMT).unwrap();
+            Rec {
+                ts: Some(t),
+                ts_raw: t.format(TS_FMT).to_string(),
+                kind: "mark".into(),
+                mode: "VDC".into(),
+                value: v,
+                unit: "V".into(),
+                shown: format!("{v} V"),
+                line: String::new(),
+                note: String::new(),
+                diode_type: String::new(),
+                wo: "BMP-WO-000001".into(),
+                device: "X".into(),
+            }
+        };
+        let rows = vec![
+            mk("2026-11-30 13:00:00.000", 1.0),
+            mk("2026-11-30 13:00:05.000", 2.0),
+            mk("2026-11-30 13:00:09.000", 3.0),
+        ];
+        write_file(&p, &rows).unwrap();
+        // in the file: newest first
+        let raw = try_read_xlsx(&p).unwrap();
+        assert_eq!(raw[0].value, 3.0);
+        assert_eq!(raw[2].value, 1.0);
+        // in the app: oldest → newest, as before
+        let back = try_read_file(&p).unwrap();
+        let vals: Vec<f64> = back.iter().map(|r| r.value).collect();
+        assert_eq!(vals, vec![1.0, 2.0, 3.0]);
+    }
 
     #[test]
     fn xlsx_round_trip() {

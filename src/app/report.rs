@@ -623,8 +623,10 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
         ws.set_column(0, 0, 20.0, None).map_err(e)?;
         ws.set_column(3, 3, 24.0, None).map_err(e)?;
         ws.set_column(7, 10, 16.0, None).map_err(e)?;
+        // newest reading on top
         let list: Vec<&CsvRow> = rows
             .iter()
+            .rev()
             .filter(|r| !only_marks || r.kind == "mark")
             .collect();
         for (c, h) in headers_all.iter().enumerate() {
