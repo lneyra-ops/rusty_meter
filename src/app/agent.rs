@@ -564,7 +564,9 @@ impl super::MyApp {
 
     fn require_write(&self) -> Result<(), String> {
         if !self.agent_control {
-            return Err("agent control is off. Enable Menu → Agent → Allow agent control.".into());
+            return Err(
+                "agent control is off. Enable Settings → Agent… → Allow agent control.".into(),
+            );
         }
         if self.connection_state != ConnectionState::Connected {
             return Err("not connected to an instrument".into());
@@ -1057,7 +1059,7 @@ async fn submit_command(
             command,
             reply: reply_tx,
         })
-        .map_err(|_| "RustyMeter is not running".to_owned())?;
+        .map_err(|_| "RailMeter is not running".to_owned())?;
     if let Some(ctx) = published.read().unwrap().ctx.clone() {
         ctx.request_repaint();
     }

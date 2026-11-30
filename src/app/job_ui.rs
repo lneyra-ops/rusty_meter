@@ -142,11 +142,12 @@ impl super::MyApp {
             self.job_ui.recorder.close();
             // Same job, device typed or changed: keep one file by renaming today's file.
             let new_path = self.job_csv_path();
+            let mut rename_failed = false;
             if same_job && old_path != new_path && old_path.exists() && !new_path.exists() {
-                let _ = std::fs::rename(&old_path, &new_path);
+                rename_failed |= std::fs::rename(&old_path, &new_path).is_err();
                 let (o2, n2) = (job::part2_path(&old_path), job::part2_path(&new_path));
                 if o2.exists() && !n2.exists() {
-                    let _ = std::fs::rename(o2, n2);
+                    rename_failed |= std::fs::rename(o2, n2).is_err();
                 }
             }
             let file = self.job_csv_path();
@@ -154,7 +155,20 @@ impl super::MyApp {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            self.job_toast(format!("Now saving to {name}"), now);
+            if rename_failed {
+                let old = old_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.job_toast(
+                    format!(
+                        "⚠ Could not rename {old} (open in Excel?) – new readings go to {name}"
+                    ),
+                    now,
+                );
+            } else {
+                self.job_toast(format!("Now saving to {name}"), now);
+            }
         }
     }
 

@@ -1938,7 +1938,16 @@ impl super::MyApp {
                 });
             }
         });
+        // "Connect on startup": the connect code lives in the connection window,
+        // so open it for one frame to run it, then close it again.
+        let auto_connect = *connect_now && !self.dib.conn_pop;
+        if auto_connect {
+            self.dib.conn_pop = true;
+        }
         self.dib_connection_popup(&ctx, connect_now);
+        if auto_connect {
+            self.dib.conn_pop = false;
+        }
         self.dib_settings(&ctx, now);
         self.dib_history_window(&ctx, now);
         self.dib_resume_prompt(&ctx, now);

@@ -23,10 +23,10 @@ jobs:
         shell: bash
         run: |
           rustup show
-          cargo build --release
+          cargo build --release --locked
       - name: Test
         shell: bash
-        run: cargo test --lib
+        run: cargo test --lib --locked
       - name: Package
         shell: bash
         run: |
@@ -37,7 +37,8 @@ jobs:
         with:
           name: RailMeter-${{ steps.ver.outputs.v }}
           path: out/*
-      - uses: softprops/action-gh-release@v2
+      # Locked to one exact version (v2.6.2) so the add-on that publishes releases cannot change underneath us.
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.ver.outputs.v }}
           name: RailMeter build ${{ steps.ver.outputs.v }}

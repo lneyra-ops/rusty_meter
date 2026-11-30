@@ -1,4 +1,4 @@
-//! stdio MCP server. Tool calls are forwarded to the RustyMeter window.
+//! stdio MCP server. Tool calls are forwarded to the RailMeter window.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -130,7 +130,7 @@ fn initialize_result(request: &Value) -> Value {
             "name": "rusty-meter",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "instructions": "RustyMeter must already be open. In Menu → Agent, enable Listen for an agent. Reads work then. Writes also need Allow agent control. Commands use the same buttons and sliders as the window, so a person watching sees them. set_output is separate from voltage and current. get_trace matches the graph and clears on a mode change. get_history keeps samples across mode changes.",
+        "instructions": "RailMeter must already be open. In Settings → Agent…, enable Listen for an agent. Reads work then. Writes also need Allow agent control. Commands use the same buttons and sliders as the window, so a person watching sees them. set_output is separate from voltage and current. get_trace matches the graph and clears on a mode change. get_history keeps samples across mode changes.",
     })
 }
 
@@ -186,7 +186,7 @@ pub fn query_app(endpoint: &str, request: &LineRequest) -> Result<Value, String>
         .ok_or_else(|| format!("bad agent endpoint {endpoint}"))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| {
         format!(
-            "Could not connect to RustyMeter at {endpoint}. Open the app and enable Menu → Agent → Listen for an agent. The port must match."
+            "Could not connect to RailMeter at {endpoint}. Open the app and enable Settings → Agent… → Listen for an agent. The port must match."
         )
     })?;
     stream
@@ -204,7 +204,7 @@ pub fn query_app(endpoint: &str, request: &LineRequest) -> Result<Value, String>
         .read_line(&mut response_line)
         .map_err(|err| err.to_string())?;
     if response_line.trim().is_empty() {
-        return Err("RustyMeter closed the agent connection".into());
+        return Err("RailMeter closed the agent connection".into());
     }
     let response: LineResponse =
         serde_json::from_str(response_line.trim()).map_err(|err| err.to_string())?;
