@@ -357,9 +357,27 @@ fn discard_pending_input(serial: &mut SerialStream) {
 
 impl super::MyApp {
     pub fn spawn_serial_task(&mut self) {
-        if self.serial.is_none() {
+        let Some(mut serial) = self.serial.take() else {
             return;
-        }
+        };
+        // Set up the port watcher here, so a refusal from Windows shows an
+        // error instead of closing the app.
+        let poll = match Poll::new().and_then(|poll| {
+            poll.registry()
+                .register(
+                    &mut serial,
+                    SERIAL_TOKEN,
+                    Interest::READABLE | Interest::WRITABLE,
+                )
+                .map(|_| poll)
+        }) {
+            Ok(poll) => poll,
+            Err(e) => {
+                self.connection_state = super::ConnectionState::Disconnected;
+                self.connection_error = Some(format!("Failed to connect: {e}"));
+                return;
+            }
+        };
 
         let (tx_data, rx_data) = mpsc::channel::<Option<f64>>(100); // Channel for measurements
         let (tx_cmd, mut rx_cmd) = mpsc::channel::<String>(100); // Channel for commands
@@ -374,7 +392,6 @@ impl super::MyApp {
         self.psu_rx = Some(rx_psu);
         self.shutdown_tx = Some(shutdown_tx);
 
-        let mut serial = self.serial.take().unwrap();
         let value_debug_shared = self.value_debug_shared.clone();
         let poll_interval_shared = self.poll_interval_shared.clone();
         let device_shared = self.device.clone();
@@ -384,7 +401,7 @@ impl super::MyApp {
         let curr_mode = self.metermode;
 
         tokio::spawn(async move {
-            let mut poll = Poll::new().unwrap();
+            let mut poll = poll;
             let mut events = Events::with_capacity(1);
             let mut readbuf = [0u8; 1024];
             let mut line_buf = String::new();
@@ -392,14 +409,6 @@ impl super::MyApp {
             let mut shutting_down = false;
             let mut session = Session::new(curr_mode);
 
-            // Register serial port for readable and writable events
-            poll.registry()
-                .register(
-                    &mut serial,
-                    SERIAL_TOKEN,
-                    Interest::READABLE | Interest::WRITABLE,
-                )
-                .unwrap();
             if *value_debug_shared.lock().unwrap() {
                 println!("Serial port registered for READABLE and WRITABLE events");
             }

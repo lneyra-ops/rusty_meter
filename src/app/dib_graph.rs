@@ -554,7 +554,7 @@ impl GraphState {
                 let t = t_of(p.x);
                 if let Some(&(tt, v)) = visible
                     .iter()
-                    .min_by(|a, b| (a.0 - t).abs().partial_cmp(&(b.0 - t).abs()).unwrap())
+                    .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
                 {
                     let x = x_of(tt);
                     painter.line_segment(

@@ -314,35 +314,37 @@ impl super::MyApp {
         }
     }
 
-    pub fn save_recording_data(&self) {
+    /// Saves the recording. A failure (file open in Excel, folder gone,
+    /// disk full) shows a message instead of closing the app.
+    pub fn save_recording_data(&mut self) {
         if self.recording_data.is_empty() || self.recording_file_path.is_empty() {
             return;
         }
+        if let Err(e) = self.write_recording_file() {
+            log::error!("recording not saved: {e}");
+            self.dib.toast_pending = Some(format!("⚠ Recording not saved: {e}"));
+        }
+    }
 
+    fn write_recording_file(&self) -> Result<(), String> {
         let (ch_names, st_names) = recording_column_names(&self.recording_data);
         let legacy = is_legacy_layout(&self.recording_data);
         let headers = export_headers(legacy, &ch_names, &st_names);
 
         match self.recording_format {
             super::RecordingFormat::Csv => {
-                let file =
-                    File::create(&self.recording_file_path).expect("Failed to create CSV file");
+                let file = File::create(&self.recording_file_path).map_err(|e| e.to_string())?;
                 let mut writer = WriterBuilder::new().from_writer(file);
-                writer
-                    .write_record(&headers)
-                    .expect("Failed to write CSV header");
+                writer.write_record(&headers).map_err(|e| e.to_string())?;
                 for record in &self.recording_data {
                     let ts = self.format_record_timestamp(record);
                     let cells = export_cells(record, legacy, &ch_names, &st_names, &ts);
-                    writer
-                        .write_record(&cells)
-                        .expect("Failed to write CSV record");
+                    writer.write_record(&cells).map_err(|e| e.to_string())?;
                 }
-                writer.flush().expect("Failed to flush CSV writer");
+                writer.flush().map_err(|e| e.to_string())?;
             }
             super::RecordingFormat::Json => {
-                let file =
-                    File::create(&self.recording_file_path).expect("Failed to create JSON file");
+                let file = File::create(&self.recording_file_path).map_err(|e| e.to_string())?;
                 let records: Vec<serde_json::Value> = self
                     .recording_data
                     .iter()
@@ -358,18 +360,16 @@ impl super::MyApp {
                         record_json(record, timestamp_value, legacy)
                     })
                     .collect();
-                serde_json::to_writer(file, &records).expect("Failed to write JSON data");
+                serde_json::to_writer(file, &records).map_err(|e| e.to_string())?;
             }
             super::RecordingFormat::Xlsx => {
                 let workbook =
-                    Workbook::new(&self.recording_file_path).expect("Failed to create XLSX file");
-                let mut sheet = workbook
-                    .add_worksheet(None)
-                    .expect("Failed to add worksheet");
+                    Workbook::new(&self.recording_file_path).map_err(|e| e.to_string())?;
+                let mut sheet = workbook.add_worksheet(None).map_err(|e| e.to_string())?;
                 for (col, title) in headers.iter().enumerate() {
                     sheet
                         .write_string(0, col as u16, title, None)
-                        .expect("Failed to write XLSX header");
+                        .map_err(|e| e.to_string())?;
                 }
                 for (i, record) in self.recording_data.iter().enumerate() {
                     let ts = self.format_record_timestamp(record);
@@ -380,23 +380,24 @@ impl super::MyApp {
                         if col == 0 {
                             sheet
                                 .write_number(row, col, record.index as f64, None)
-                                .expect("Failed to write XLSX record");
+                                .map_err(|e| e.to_string())?;
                         } else if let Ok(n) = cell.parse::<f64>()
                             && n.is_finite()
                         {
                             sheet
                                 .write_number(row, col, n, None)
-                                .expect("Failed to write XLSX record");
+                                .map_err(|e| e.to_string())?;
                         } else {
                             sheet
                                 .write_string(row, col, cell, None)
-                                .expect("Failed to write XLSX record");
+                                .map_err(|e| e.to_string())?;
                         }
                     }
                 }
-                workbook.close().expect("Failed to close XLSX workbook");
+                workbook.close().map_err(|e| e.to_string())?;
             }
         }
+        Ok(())
     }
 
     fn format_record_timestamp(&self, record: &super::Record) -> String {

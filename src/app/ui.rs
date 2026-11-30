@@ -1123,8 +1123,22 @@ impl super::MyApp {
             self.show_job_header(ui);
         });
 
+        // Power-supply view: show messages (e.g. a failed recording save) here too.
+        let now = ui.ctx().input(|i| i.time);
+        if let Some(msg) = self.dib.toast_pending.take() {
+            self.dib.toast = Some((msg, now + 8.0));
+        }
         egui::Panel::bottom("bottom_panel").show(ui, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                if let Some((msg, until)) = &self.dib.toast {
+                    if now < *until {
+                        ui.label(egui::RichText::new(msg.clone()).color(egui::Color32::WHITE));
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(300));
+                    } else {
+                        self.dib.toast = None;
+                    }
+                }
                 powered_by(ui);
                 ui.hyperlink_to(
                     format!("Version: v{}", super::VERSION),

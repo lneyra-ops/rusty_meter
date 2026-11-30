@@ -129,6 +129,8 @@ pub struct DibUi {
     pub applied_view: Option<(bool, bool, bool, i32)>,
     pub png_rect: Option<egui::Rect>,
     pub toast: Option<(String, f64)>,
+    /// A message from code that has no clock; shown on the next frame.
+    pub toast_pending: Option<String>,
     pub cal: super::cal::CalUi,
 }
 
@@ -166,6 +168,7 @@ impl Default for DibUi {
             applied_view: None,
             png_rect: None,
             toast: None,
+            toast_pending: None,
             cal: super::cal::CalUi::default(),
         }
     }
@@ -1842,6 +1845,9 @@ impl super::MyApp {
                 .small()
                 .color(Color32::from_gray(110)),
             );
+            if let Some(msg) = self.dib.toast_pending.take() {
+                self.dib.toast = Some((msg, now + 8.0));
+            }
             if let Some((msg, until)) = &self.dib.toast {
                 if now < *until {
                     ui.add_space(20.0);

@@ -120,7 +120,7 @@ pub fn default_folder() -> PathBuf {
 
 /// "7307" -> "BMP-WO-007307"; "bmp-wo-7307" -> "BMP-WO-007307".
 /// Returns the text unchanged (upper-cased) when it is not a work order number.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn fix_wo(input: &str) -> String {
     fix_wo_with(input, WO_PREFIX, WO_DIGITS)
 }
@@ -154,7 +154,7 @@ pub fn fix_wo_with(input: &str, prefix: &str, digits_n: usize) -> String {
 }
 
 /// A work order is OK when empty, BMP-WO- + 6 digits, or a misc id.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn wo_ok(wo: &str) -> bool {
     wo_ok_with(wo, WO_PREFIX, WO_DIGITS)
 }

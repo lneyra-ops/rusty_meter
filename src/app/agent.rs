@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
@@ -18,6 +18,7 @@ use crate::multimeter::{GenScpi, MeterMode};
 use super::{ConnectionState, ConnectionType};
 
 const HISTORY_CAP: usize = 4000;
+const MAX_REQUEST: u64 = 65_536;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const TRACE_NOTE: &str = "t_ms is unix time in milliseconds. DMM points are appended on the graph interval. PSU points are appended on each measurement, and the three channels stay aligned. trace matches the on-screen graph and clears when the mode changes or the graph is reset. history keeps samples across mode changes and clears on disconnect.";
 
@@ -937,12 +938,13 @@ async fn handle_socket(
 ) -> std::io::Result<()> {
     let _ = socket.set_nodelay(true);
     let (read_half, mut write_half) = socket.into_split();
-    let mut reader = BufReader::new(read_half);
+    // Read at most one byte past the limit, so a huge request cannot fill memory.
+    let mut reader = BufReader::new(read_half.take(MAX_REQUEST + 1));
     let mut line = String::new();
     let read = tokio::time::timeout(COMMAND_TIMEOUT, reader.read_line(&mut line)).await;
     let response = match read {
         Ok(Ok(0)) | Err(_) => LineResponse::failure(0, "empty agent request").to_line(),
-        Ok(Ok(_)) if line.len() > 65_536 => {
+        Ok(Ok(_)) if line.len() as u64 > MAX_REQUEST => {
             LineResponse::failure(0, "agent request is too large").to_line()
         }
         Ok(Ok(_)) => match agent_proto::parse_request(&line) {

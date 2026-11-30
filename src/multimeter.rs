@@ -233,7 +233,11 @@ impl GenScpi for RateCmd {
 
 impl RateCmd {
     pub fn get_opt(&self, index: usize) -> (&'static str, &'static str) {
-        let (key, value) = self.opts.index(index).unwrap();
+        // A saved choice from an older version can be past the end: use the last one.
+        let (key, value) = self
+            .opts
+            .index(index.min(self.opts.len().saturating_sub(1)))
+            .unwrap();
         (*key, *value)
     }
 
@@ -317,7 +321,11 @@ impl RangeCmd {
     }
 
     pub fn get_opt(&self, index: usize) -> (&'static str, &'static str) {
-        let (key, value) = self.opts.index(index).unwrap();
+        // A saved choice from an older version can be past the end: use the last one.
+        let (key, value) = self
+            .opts
+            .index(index.min(self.opts.len().saturating_sub(1)))
+            .unwrap();
         (*key, *value)
     }
 

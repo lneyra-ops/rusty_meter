@@ -649,6 +649,11 @@ impl super::MyApp {
             });
         });
         // The full window shows messages in the footer; the mini window here.
+        if self.job.mini
+            && let Some(msg) = self.dib.toast_pending.take()
+        {
+            self.dib.toast = Some((msg, now + 8.0));
+        }
         if let Some((msg, until)) = self.dib.toast.as_ref().filter(|_| self.job.mini) {
             if now < *until {
                 ui.label(
@@ -824,12 +829,6 @@ impl super::MyApp {
                 None
             }
         }
-    }
-
-    /// Mode label used in rows.
-    #[allow(dead_code)]
-    pub(super) fn job_mode_label(mode: MeterMode) -> &'static str {
-        mode.button_label()
     }
 }
 

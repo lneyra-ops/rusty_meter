@@ -139,10 +139,7 @@ pub fn rename_line(file: &Path, ts_list: &[String], new_line: &str) -> std::io::
 
 /// One History row in Diode: a line with its Indirect and Direct readings.
 #[derive(Clone, Debug, Default)]
-#[allow(dead_code)]
 pub struct Pair {
-    pub line: String,
-    pub wo: String,
     /// Index into the marks slice.
     pub ind: Option<usize>,
     pub dir: Option<usize>,
@@ -185,8 +182,6 @@ pub fn pair_diode(marks: &[Mark], idx: &[usize]) -> Vec<Pair> {
             }
             None => {
                 rows.push(Pair {
-                    line: m.line.clone(),
-                    wo: m.wo.clone(),
                     ind: (!direct).then_some(i),
                     dir: direct.then_some(i),
                 });
@@ -301,7 +296,7 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!((rows[0].ind, rows[0].dir), (Some(1), Some(0)));
         assert!((rows[0].ratio(&m).unwrap() - 1.3 / 0.45).abs() < 1e-9);
-        assert_eq!(rows[1].line, "");
+        assert_eq!(m[rows[1].ind.unwrap()].line, "");
         assert_eq!(rows[2].dir, None);
     }
 

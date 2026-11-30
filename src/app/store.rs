@@ -90,11 +90,11 @@ fn read_csv(path: &Path) -> Vec<Rec> {
             value: g(3).parse().unwrap_or(f64::NAN),
             unit: g(4),
             shown: g(5),
-            line: g(6),
-            note: g(7),
-            diode_type: g(8),
-            wo: g(9),
-            device: g(10),
+            line: csv_text_back(g(6)),
+            note: csv_text_back(g(7)),
+            diode_type: csv_text_back(g(8)),
+            wo: csv_text_back(g(9)),
+            device: csv_text_back(g(10)),
         });
     }
     out
@@ -187,6 +187,31 @@ fn io_err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
+/// Typed text starting with = + - @ gets a leading ' so Excel shows it as
+/// text and never runs it as a formula (CSV formula injection).
+fn csv_text(s: &str) -> String {
+    const T: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+    // Also mark text that already starts with ' + trigger, so it reads back unchanged.
+    if s.starts_with(T) || s.strip_prefix('\'').is_some_and(|r| r.starts_with(T)) {
+        format!("'{s}")
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Undo `csv_text` when the file is read back.
+fn csv_text_back(s: String) -> String {
+    const T: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
+    match s.strip_prefix('\'') {
+        Some(rest)
+            if rest.starts_with(T) || rest.strip_prefix('\'').is_some_and(|r| r.starts_with(T)) =>
+        {
+            rest.to_owned()
+        }
+        _ => s,
+    }
+}
+
 fn write_csv(path: &Path, rows: &[Rec]) -> io::Result<()> {
     let mut w = csv::Writer::from_path(path).map_err(io_err)?;
     w.write_record([
@@ -216,11 +241,11 @@ fn write_csv(path: &Path, rows: &[Rec]) -> io::Result<()> {
             &v,
             &r.unit,
             &r.shown,
-            &r.line,
-            &r.note,
-            &r.diode_type,
-            &r.wo,
-            &r.device,
+            &csv_text(&r.line),
+            &csv_text(&r.note),
+            &csv_text(&r.diode_type),
+            &csv_text(&r.wo),
+            &csv_text(&r.device),
         ])
         .map_err(io_err)?;
     }
@@ -302,6 +327,24 @@ fn write_xlsx(path: &Path, rows: &[Rec]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn csv_text_blocks_formulas_and_reads_back() {
+        for t in [
+            "=HYPERLINK(\"x\")",
+            "+1",
+            "-5V",
+            "@SUM(A1)",
+            "VBUS",
+            "",
+            "'=x",
+            "'ok",
+        ] {
+            let safe = super::csv_text(t);
+            assert!(!safe.starts_with(['=', '+', '-', '@']), "{t}");
+            assert_eq!(super::csv_text_back(safe), t);
+        }
+    }
+
     use super::*;
 
     #[test]
