@@ -105,6 +105,12 @@ pub struct DibUi {
     pub tab_hist: bool,
     pub probe_line: String,
     pub note: String,
+    /// Auto-Mark: recent (time, value) samples while waiting for a steady reading.
+    pub am_window: VecDeque<(f64, f64)>,
+    /// Auto-Mark: ready for the next point (probes were lifted since the last one).
+    pub am_armed: bool,
+    /// Auto-Mark: value of the last auto-saved point.
+    pub am_last: f64,
     pub marks: Vec<Mark>,
     pub marks_loaded: bool,
     pub hist_all: bool,
@@ -147,6 +153,9 @@ impl Default for DibUi {
             last_trace: 0.0,
             tab_hist: false,
             probe_line: String::new(),
+            am_window: VecDeque::new(),
+            am_armed: true,
+            am_last: f64::NAN,
             note: String::new(),
             marks: Vec::new(),
             marks_loaded: false,
@@ -473,6 +482,76 @@ impl super::MyApp {
     }
 
     /// Save the reading under the line being probed.
+    /// Auto-Mark: once the reading holds steady for about a second, save it as a
+    /// Mark (with the "saved" sound). The next point is only taken after the probes
+    /// are lifted (OL / ~0 V) or the reading changes by more than ~5 %.
+    pub(super) fn dib_auto_mark_tick(&mut self, now: f64) {
+        // smallest steadiness band per mode, so a flickering last digit still counts
+        let floor = match self.metermode {
+            MeterMode::Vdc => 0.001,
+            MeterMode::Res | MeterMode::Cont => 0.05,
+            MeterMode::Diod => 0.002,
+            _ => 0.0,
+        };
+        if !self.job.auto_mark
+            || floor == 0.0
+            || self.scpi_is_psu
+            || self.connection_state != super::ConnectionState::Connected
+        {
+            self.dib.am_window.clear();
+            return;
+        }
+        if now - self.dib.mode_changed_at < 2.5 {
+            self.dib.am_window.clear();
+            self.dib.am_armed = true;
+            return;
+        }
+        let v = self.curr_meas;
+        let open = !v.is_finite()
+            || v.abs() >= crate::helpers::METER_OVERLOAD_VALUE
+            || (self.metermode == MeterMode::Vdc && v.abs() < 0.02);
+        if open {
+            // nothing on the probes: ready for the next point
+            self.dib.am_window.clear();
+            self.dib.am_armed = true;
+            return;
+        }
+        if !self.dib.am_armed {
+            // still on the point just saved: only a big change starts a new one
+            let last = self.dib.am_last;
+            if (v - last).abs() > (last.abs() * 0.05).max(floor * 5.0) {
+                self.dib.am_armed = true;
+                self.dib.am_window.clear();
+            } else {
+                return;
+            }
+        }
+        self.dib.am_window.push_back((now, v));
+        while self.dib.am_window.front().is_some_and(|p| p.0 < now - 1.0) {
+            self.dib.am_window.pop_front();
+        }
+        let Some(first) = self.dib.am_window.front() else {
+            return;
+        };
+        if now - first.0 < 0.95 {
+            return; // not a full second of readings yet
+        }
+        let (lo, hi) = self
+            .dib
+            .am_window
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+                (lo.min(p.1), hi.max(p.1))
+            });
+        let band = (v.abs() * 0.005).max(floor);
+        if hi - lo <= 2.0 * band {
+            self.dib_mark(now);
+            self.dib.am_armed = false;
+            self.dib.am_last = v;
+            self.dib.am_window.clear();
+        }
+    }
+
     pub(super) fn dib_mark(&mut self, now: f64) {
         if now - self.dib.mode_changed_at < 2.5 {
             self.dib_toast("Wait a moment – the meter is still switching modes", now);
@@ -515,6 +594,7 @@ impl super::MyApp {
         );
         self.dib.note.clear();
         self.dib.hist_page = 0;
+        play_saved_sound();
         let v = self.dib.marks[0].display();
         self.dib_toast(
             format!(
@@ -1037,6 +1117,11 @@ impl super::MyApp {
                 {
                     do_mark = true;
                 }
+                ui.checkbox(&mut self.job.auto_mark, RichText::new("Auto").size(11.0))
+                    .on_hover_text(
+                        "Save a reading by itself once it holds steady (~1 s), with a sound. \
+                         Lift the probes before the next point.",
+                    );
             });
         });
         if do_mark {
@@ -2946,5 +3031,22 @@ fn os_work_area(center: egui::Pos2, ppp: f32) -> Option<egui::Rect> {
             egui::pos2(w.left as f32 / ppp, w.top as f32 / ppp),
             egui::pos2(w.right as f32 / ppp, w.bottom as f32 / ppp),
         ))
+    }
+}
+
+/// Short "saved" sound for every Mark (built into the app, plays on Windows).
+fn play_saved_sound() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+        static WAV: &[u8] = include_bytes!("../../assets/saved.wav");
+        // SAFETY: WAV is a static, complete .wav file kept alive for the program's life.
+        unsafe {
+            PlaySoundW(
+                WAV.as_ptr().cast(),
+                std::ptr::null_mut(),
+                SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+            );
+        }
     }
 }

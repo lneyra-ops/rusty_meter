@@ -32,6 +32,8 @@ pub struct JobSettings {
     pub clean_exit: bool,
     /// Diode: measuring Direct (black probe on ground) instead of Indirect.
     pub diode_direct: bool,
+    /// Auto-Mark: save a reading by itself once it holds steady.
+    pub auto_mark: bool,
     /// Mini window instead of the full window.
     pub mini: bool,
     /// Mini window: always on top.
@@ -81,6 +83,7 @@ impl Default for JobSettings {
             pinned: true,
             compact: false,
             keep_secs: 3600,
+            auto_mark: true,
             rows_per_page: 10,
             wo_prefix: WO_PREFIX.to_owned(),
             wo_digits: WO_DIGITS,
