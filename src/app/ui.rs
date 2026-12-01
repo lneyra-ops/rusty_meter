@@ -767,7 +767,11 @@ impl super::MyApp {
 
                 match self.connection_state {
                     super::ConnectionState::Disconnected => {
-                        if ui.button("Connect").clicked() || *connect_now {
+                        let clicked = ui.button("Connect").clicked();
+                        if clicked {
+                            self.user_disconnected = false;
+                        }
+                        if clicked || *connect_now {
                             *connect_now = false;
                             self.connection_state = super::ConnectionState::Connecting;
                             self.connection_error = None;
@@ -864,6 +868,8 @@ impl super::MyApp {
                     }
                     super::ConnectionState::Connected => {
                         if ui.button("Disconnect").clicked() {
+                            self.user_disconnected = true; // stay off until Connect
+                            self.reconnect_pending = false;
                             self.disconnect();
                         }
                     }
@@ -950,30 +956,27 @@ impl super::MyApp {
             // Initialize dock state
             let tabs = vec![PlotTab::Graph, PlotTab::Histogram];
             self.plot_dock_state = DockState::new(tabs);
-            if self.connect_on_startup {
-                connect_now = true;
-                let now = ui.ctx().input(|i| i.time);
-                self.auto_connect_until = now + 20.0;
-                self.auto_connect_last = now;
-            }
             self.is_init = true;
         }
-        // Startup connect failed (port busy / meter not ready): try again every
-        // 2 s for up to 20 s, then leave it to the Connect button.
-        if self.auto_connect_until > 0.0 {
+        // Connect automatically: on start and whenever the meter's port is back
+        // (plugged in, switched on, freed by a closing window). Tries every 2 s
+        // until Disconnect is pressed.
+        if self.reconnect_pending && self.connection_state == super::ConnectionState::Connected {
+            self.reconnect_pending = false;
+            self.dib.toast_pending = Some("Meter connected again".to_owned());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.auto_connect
+            && !self.user_disconnected
+            && self.connection_state == super::ConnectionState::Disconnected
+        {
             let now = ui.ctx().input(|i| i.time);
-            if self.connection_state == super::ConnectionState::Connected
-                || now > self.auto_connect_until
-            {
-                self.auto_connect_until = 0.0;
-            } else if self.connection_state == super::ConnectionState::Disconnected
-                && now - self.auto_connect_last >= 2.0
-            {
+            if now - self.auto_connect_last >= 2.0 {
                 self.auto_connect_last = now;
-                connect_now = true;
+                connect_now = self.auto_connect_ready();
             }
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(500));
+                .request_repaint_after(std::time::Duration::from_millis(1000));
         }
 
         // Victor 86B/C/D serial: LCD text + mode from DM1107 frames (read-only, no SCPI ranges)
@@ -1045,8 +1048,16 @@ impl super::MyApp {
             self.meter_lost = false;
             if self.connection_state == super::ConnectionState::Connected {
                 self.disconnect();
-                self.connection_error =
-                    Some("Meter lost – check the USB cable and power, then Connect".to_owned());
+                if self.auto_connect && !self.user_disconnected {
+                    self.reconnect_pending = true;
+                    self.connection_error = Some(
+                        "Meter lost – it reconnects by itself when it's back (USB cable, power)"
+                            .to_owned(),
+                    );
+                } else {
+                    self.connection_error =
+                        Some("Meter lost – check the USB cable and power, then Connect".to_owned());
+                }
                 self.dib.toast_pending = Some("⚠ Meter disconnected – readings stopped".to_owned());
             }
         }

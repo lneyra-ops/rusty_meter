@@ -10,7 +10,7 @@ impl super::MyApp {
         match startup {
             StartupView::Picker { notice } => {
                 self.profile_name.clear();
-                self.connect_on_startup = false;
+                self.user_disconnected = true; // don't take the meter while choosing
                 let mut used_ports = profile::used_agent_ports();
                 used_ports.push(self.agent_port);
                 self.agent_port = profile::next_agent_port(&used_ports);

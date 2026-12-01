@@ -185,7 +185,11 @@ pub struct MyApp {
     hist_mem_depth_max: usize,     // Persistent, maximum for histogram memory depth
     hist_collect_interval_ms: u64, // Persistent, histogram collection interval
     hist_collect_active: bool,     // Persistent, whether histogram collection is active
+    /// Old "Connect on startup" (no longer used; kept so old settings load).
     connect_on_startup: bool,
+    /// Connect by itself: on start, and whenever the meter's port shows up
+    /// again (plugged back in, switched on) – until Disconnect is pressed.
+    auto_connect: bool,
     value_debug: bool,
     poll_interval_ms: u64,
     graph_update_interval_ms: u64, // Persistent, adjustable via slider in main GUI
@@ -376,13 +380,16 @@ pub struct MyApp {
     /// Set when the meter task ended on its own (cable pulled / no reply).
     #[serde(skip)]
     meter_lost: bool,
-    /// "Connect on startup": keep retrying until this UI time (s), because the
-    /// port can still be held for a moment by a RailMeter window that's closing,
-    /// or the USB meter can still be waking up.
+    /// Disconnect was pressed (or the profile picker is open): no auto-connect
+    /// until Connect is pressed again.
     #[serde(skip)]
-    auto_connect_until: f64,
+    user_disconnected: bool,
+    /// Last auto-connect try (UI time, s); tries run every 2 s.
     #[serde(skip)]
     auto_connect_last: f64,
+    /// The meter was lost and auto-connect is waiting to bring it back.
+    #[serde(skip)]
+    reconnect_pending: bool,
     #[serde(skip)]
     last_record_time: f64, // Track last recording time for fixed interval
     graph_config: graph::GraphConfig, // Graph configuration
@@ -499,6 +506,7 @@ impl Default for MyApp {
             hist_collect_interval_ms: 100, // Default to 100ms
             hist_collect_active: false,   // Default to stopped
             connect_on_startup: false,
+            auto_connect: true,
             value_debug: false,
             curr_meter: "OWON XDM1041".to_owned(),
             metermode: MeterMode::Vdc,
@@ -613,8 +621,9 @@ impl Default for MyApp {
             connection_error: None,                          // No error initially
             last_sample_time: 0.0,
             meter_lost: false,
-            auto_connect_until: 0.0,
-            auto_connect_last: 0.0,
+            user_disconnected: false,
+            auto_connect_last: -10.0,
+            reconnect_pending: false,
             cmd_backlog: VecDeque::new(),
             meas_count: 0,         // Initialize measurement counter
             last_record_time: 0.0, // Initialize last recording time
@@ -1148,6 +1157,34 @@ impl MyApp {
     }
 
     /// Re-read the list of serial ports (a meter plugged in after start-up).
+    /// Auto-connect: is the remembered meter there to connect to?
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn auto_connect_ready(&mut self) -> bool {
+        if self.connection_type == ConnectionType::VictorHid {
+            self.refresh_hid_devices();
+            return !self.hid_device_path.is_empty()
+                && self
+                    .hid_devicelist
+                    .iter()
+                    .any(|(p, _)| p == &self.hid_device_path);
+        }
+        if self.serial_port.trim().is_empty() {
+            return false; // no meter chosen yet: pick its port once in Settings
+        }
+        self.refresh_serial_ports();
+        let here = self
+            .portlist
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
+        if !here && !self.reconnect_pending {
+            self.connection_error = Some(format!(
+                "Waiting for the meter on {} – plug it in or switch it on",
+                self.serial_port.trim()
+            ));
+        }
+        here
+    }
+
     pub(super) fn refresh_serial_ports(&mut self) {
         self.portlist.clear();
         if let Ok(ports) = mio_serial::available_ports() {
@@ -1181,7 +1218,6 @@ impl MyApp {
     // Method to handle disconnection
     fn disconnect(&mut self) {
         self.cmd_backlog.clear();
-        self.auto_connect_until = 0.0; // a manual Disconnect stops startup retries
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(()); // Signal the serial task to shut down
         }

@@ -2194,7 +2194,7 @@ impl super::MyApp {
                 });
             }
         });
-        // "Connect on startup": the connect code lives in the connection window,
+        // Connect automatically: the connect code lives in the connection window,
         // so open it for one frame to run it, then close it again.
         let auto_connect = *connect_now && !self.dib.conn_pop;
         if auto_connect {
@@ -2466,6 +2466,28 @@ impl super::MyApp {
                         });
                     });
                     sec(ui, "Meter");
+                    if self.connection_type != super::ConnectionType::VictorHid {
+                        let mut refresh = false;
+                        let port = &mut self.serial_port;
+                        let ports = &self.portlist;
+                        row(ui, "Meter port", &mut |ui| {
+                            if ui.small_button("⟳").on_hover_text("Look for ports again").clicked() {
+                                refresh = true;
+                            }
+                            egui::ComboBox::from_id_salt("meter_port")
+                                .selected_text(if port.is_empty() { "choose…".to_owned() } else { port.clone() })
+                                .show_ui(ui, |ui| {
+                                    for p in ports {
+                                        ui.selectable_value(port, p.clone(), p);
+                                    }
+                                });
+                        });
+                        if refresh {
+                            self.refresh_serial_ports();
+                        }
+                    }
+                    ui.checkbox(&mut self.auto_connect, "Connect automatically")
+                        .on_hover_text("Connects to this meter when RailMeter opens, and again by itself when it is plugged back in or switched on. Disconnect turns it off until you press Connect.");
                     let baud = &mut self.baud_rate;
                     row(ui, "Baud rate", &mut |ui| {
                         egui::ComboBox::from_id_salt("baud").selected_text(format!("{}", *baud)).show_ui(ui, |ui| {

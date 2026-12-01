@@ -14,7 +14,7 @@ impl super::MyApp {
                 .show(ctx, |ui| {
                     ui.vertical(|ui| {
                         ui.heading("Settings");
-                        ui.checkbox(&mut self.connect_on_startup, "Connect on startup");
+                        ui.checkbox(&mut self.auto_connect, "Connect automatically");
                         ui.checkbox(&mut self.lock_remote, "Lock meter in remote mode");
                         ui.checkbox(
                             &mut self.rst_on_disconnect,
