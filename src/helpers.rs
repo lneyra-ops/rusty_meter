@@ -38,7 +38,7 @@ pub fn format_measurement(
     }
 
     if is_meter_overload(value, *meter_mode) {
-        return ("OVERLOAD".to_string(), "".to_string());
+        return ("OL".to_string(), "".to_string());
     }
 
     // Victor 6000-count meters: show wire-decoded LCD text (4 digits), unit from annunciator.
@@ -176,7 +176,7 @@ mod tests {
             assert!(is_meter_overload(-9.9e37, mode));
             assert!(is_meter_overload(f64::INFINITY, mode));
             let (text, unit) = format_measurement(9.9e31, 10, 1e6, 1e-6, &mode, true, None);
-            assert_eq!(text, "OVERLOAD");
+            assert_eq!(text, "OL");
             assert_eq!(unit, "");
         }
     }
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn gigahertz_is_not_overload() {
         let (text, unit) = format_measurement(1e9, 10, 1e12, 1e-6, &MeterMode::Freq, true, None);
-        assert_ne!(text, "OVERLOAD");
+        assert_ne!(text, "OL");
         assert_eq!(unit, "Hz");
     }
 }

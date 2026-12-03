@@ -152,7 +152,7 @@ pub fn show_line_graph(
                 );
             }
             for (i, run) in ol_runs.into_iter().enumerate() {
-                let name = if i == 0 { "OVERLOAD" } else { "" };
+                let name = if i == 0 { "OL" } else { "" };
                 plot_ui.line(
                     Line::new(format!("ol{i}"), flatten_ol_run(&run))
                         .name(name)

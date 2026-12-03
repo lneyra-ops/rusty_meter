@@ -38,7 +38,8 @@ impl Mark {
         self.diode_type.eq_ignore_ascii_case("Direct")
     }
     pub fn is_ol(&self) -> bool {
-        !self.value.is_finite() || self.value.abs() >= 1e9 || self.shown.contains("OVERLOAD")
+        !self.value.is_finite() || self.value.abs() >= 1e9 || self.shown.contains("OVERLOAD") // files from before 12-03
+            || self.shown.trim() == "OL"
     }
     pub fn is_short(&self) -> bool {
         self.is_diode() && !self.is_ol() && self.value.abs() < 0.05
@@ -440,7 +441,7 @@ mod tests {
         assert_eq!((u.as_str(), f), ("Ohm", 1.0));
         let ol = super::Mark {
             value: 9.9e37,
-            shown: "OVERLOAD".into(),
+            shown: "OL".into(),
             unit: "Ohm".into(),
             mode: "Ohm".into(),
             ..Default::default()

@@ -3442,7 +3442,7 @@ impl super::MyApp {
         let shown = if !changed {
             m.shown.clone()
         } else if value >= 1e9 {
-            "OVERLOAD".into()
+            "OL".into()
         } else if m.is_diode() {
             format!("{value} V")
         } else {
