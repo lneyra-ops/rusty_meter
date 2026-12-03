@@ -596,22 +596,43 @@ impl super::MyApp {
                 // OWON (SCPI): same unit and digits as the meter's own screen.
                 let owon =
                     if self.connection_type == super::ConnectionType::ScpiSerial && auto_scale {
-                        let digits = if self.ratecmd.get_opt(self.curr_rate).1 == "F" {
-                            4
-                        } else {
-                            5
-                        };
-                        let held = self
-                            .lcd_exp
-                            .get()
-                            .filter(|(m, _)| *m == self.metermode)
-                            .map(|(_, e)| e);
-                        crate::helpers::owon_text(self.curr_meas, self.metermode, held, digits)
+                        self.rangecmd.as_ref().and_then(|rc| {
+                            let names: Vec<&str> = (0..rc.len())
+                                .map(|i| rc.get_opt(i).0)
+                                .filter(|n| !n.eq_ignore_ascii_case("auto"))
+                                .collect();
+                            let live = self
+                                .live_range
+                                .as_ref()
+                                .filter(|(m, _)| *m == self.metermode)
+                                .and_then(|(_, raw)| rc.index_of_param(raw))
+                                .map(|i| rc.get_opt(i).0)
+                                .filter(|n| !n.eq_ignore_ascii_case("auto"));
+                            // 5½-digit models (XDM1051 / 3051) show one digit more
+                            let big = self.curr_meter.contains("51");
+                            let mut digits = if big { 6 } else { 5 };
+                            // full resolution only on Slow (OWON manual)
+                            if self.ratecmd.get_opt(self.curr_rate).1 != "S" {
+                                digits -= 1;
+                            }
+                            let over = if self.curr_meter.contains("1051") {
+                                1.5
+                            } else {
+                                1.1
+                            };
+                            crate::helpers::owon_text(
+                                self.curr_meas,
+                                self.metermode,
+                                &names,
+                                live,
+                                digits,
+                                over,
+                            )
+                        })
                     } else {
                         None
                     };
-                if let Some((text, unit, exp)) = owon {
-                    self.lcd_exp.set(Some((self.metermode, exp)));
+                if let Some((text, unit)) = owon {
                     (text, unit)
                 } else if use_meter_unit {
                     // What the meter “sends” as unit for this range.
@@ -793,6 +814,7 @@ impl super::MyApp {
                         }
                         if clicked || *connect_now {
                             *connect_now = false;
+                            self.got_reading = false;
                             self.connection_state = super::ConnectionState::Connecting;
                             self.connection_error = None;
 
@@ -981,7 +1003,10 @@ impl super::MyApp {
         // Connect automatically: on start and whenever the meter's port is back
         // (plugged in, switched on, freed by a closing window). Tries every 2 s
         // until Disconnect is pressed.
-        if self.reconnect_pending && self.connection_state == super::ConnectionState::Connected {
+        if self.reconnect_pending
+            && self.connection_state == super::ConnectionState::Connected
+            && self.got_reading
+        {
             self.reconnect_pending = false;
             self.dib.toast_pending = Some("Meter connected again".to_owned());
         }
@@ -1016,6 +1041,7 @@ impl super::MyApp {
                     if let Some(v) = update.value {
                         self.curr_meas = v;
                         self.last_sample_time = ui.ctx().input(|i| i.time);
+                        self.got_reading = true;
                     }
                     if update.mode != self.metermode {
                         self.metermode = update.mode;
@@ -1049,6 +1075,7 @@ impl super::MyApp {
                         Ok(Some(meas)) => {
                             self.curr_meas = meas;
                             self.last_sample_time = ui.ctx().input(|i| i.time);
+                            self.got_reading = true;
                         }
                         Ok(None) => {}
                         Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
@@ -1066,9 +1093,19 @@ impl super::MyApp {
         // The meter task ended by itself: cable pulled, meter off or not answering.
         if self.meter_lost {
             self.meter_lost = false;
+            let mut return_quiet = false;
             if self.connection_state == super::ConnectionState::Connected {
+                // port there but never a reading (meter switched off): keep
+                // trying quietly instead of "connected again / lost" every time
+                let answered = self.got_reading;
                 self.disconnect();
-                if self.auto_connect && !self.user_disconnected {
+                if !answered && self.auto_connect && !self.user_disconnected {
+                    self.connection_error = Some(format!(
+                        "No answer from the meter on {} – is it switched on? Still trying…",
+                        self.serial_port.trim()
+                    ));
+                    return_quiet = true;
+                } else if self.auto_connect && !self.user_disconnected {
                     self.reconnect_pending = true;
                     self.connection_error = Some(
                         "Meter lost – it reconnects by itself when it's back (USB cable, power)"
@@ -1078,7 +1115,10 @@ impl super::MyApp {
                     self.connection_error =
                         Some("Meter lost – check the USB cable and power, then Connect".to_owned());
                 }
-                self.dib.toast_pending = Some("⚠ Meter disconnected – readings stopped".to_owned());
+                if !return_quiet {
+                    self.dib.toast_pending =
+                        Some("⚠ Meter disconnected – readings stopped".to_owned());
+                }
             }
         }
         // No new reading for 3 s: show "no reading" instead of a frozen value,

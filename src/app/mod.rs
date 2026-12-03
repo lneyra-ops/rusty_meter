@@ -384,13 +384,16 @@ pub struct MyApp {
     /// until Connect is pressed again.
     #[serde(skip)]
     user_disconnected: bool,
-    /// Unit power the big display showed last (mode, power), so the unit
-    /// switches like the meter's auto-range does.
+    /// The range the meter says it is on (RANGE?, also in auto range), with the
+    /// mode it was for: the big display uses its unit and decimals.
     #[serde(skip)]
-    lcd_exp: std::cell::Cell<Option<(MeterMode, i32)>>,
+    live_range: Option<(MeterMode, String)>,
     /// Last auto-connect try (UI time, s); tries run every 2 s.
     #[serde(skip)]
     auto_connect_last: f64,
+    /// A reading arrived since the last connect: the meter really answers.
+    #[serde(skip)]
+    got_reading: bool,
     /// The meter was lost and auto-connect is waiting to bring it back.
     #[serde(skip)]
     reconnect_pending: bool,
@@ -627,7 +630,8 @@ impl Default for MyApp {
             meter_lost: false,
             user_disconnected: false,
             auto_connect_last: -10.0,
-            lcd_exp: std::cell::Cell::new(None),
+            live_range: None,
+            got_reading: false,
             reconnect_pending: false,
             cmd_backlog: VecDeque::new(),
             meas_count: 0,         // Initialize measurement counter
@@ -902,6 +906,9 @@ impl MyApp {
         }
         if let Some(on) = status.beep {
             self.beeper_enabled = on;
+        }
+        if let Some(raw) = status.range.as_deref().filter(|r| !r.trim().is_empty()) {
+            self.live_range = Some((self.metermode, raw.to_owned()));
         }
         match snapshot_range(status.auto, status.range.as_deref()) {
             Some(SnapshotRange::Auto) => {
@@ -1223,6 +1230,7 @@ impl MyApp {
     // Method to handle disconnection
     fn disconnect(&mut self) {
         self.cmd_backlog.clear();
+        self.live_range = None;
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(()); // Signal the serial task to shut down
         }

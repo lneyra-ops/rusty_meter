@@ -132,60 +132,81 @@ pub fn format_measurement(
     (formatted_value, display_unit)
 }
 
-/// The reading as the OWON XDM screen shows it: same unit (with the meter's
-/// auto-range hysteresis: up at 110 % of a range, back down below 10 % of the
-/// range above) and the same number of digits (55,000 counts = 5 digits on
-/// Slow/Medium, fewer on Fast). `held` is the unit power shown last time.
-/// Returns (text, unit, power) or None for modes this doesn't cover.
+/// "100mV" → (100.0, "m"), "1kOhm" → (1.0, "k"), "10V" → (10.0, "").
+fn range_label_parts(label: &str) -> Option<(f64, &str)> {
+    let cut = label.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+    let num: f64 = label[..cut].parse().ok()?;
+    let unit = &label[cut..];
+    let first = unit.chars().next()?;
+    let prefix =
+        if unit.len() > first.len_utf8() && matches!(first, 'u' | 'µ' | 'μ' | 'm' | 'k' | 'M') {
+            &unit[..first.len_utf8()]
+        } else {
+            ""
+        };
+    Some((num, prefix))
+}
+
+fn prefix_power(prefix: &str) -> i32 {
+    match prefix {
+        "u" | "µ" | "μ" => -6,
+        "m" => -3,
+        "k" => 3,
+        "M" => 6,
+        _ => 0,
+    }
+}
+
+/// The reading as the OWON XDM screen shows it: the unit and the number of
+/// decimals belong to the meter's range, not to the size of the reading
+/// (XDM1051, 1 kΩ range: 500 Ω reads "0.50000 kΩ"; 100 Ω range: "4.724 Ω").
+/// `ranges` are the meter's range names for this mode ("100mV", "1V", …),
+/// `live` is the range the meter says it is on (RANGE?), `digits` is how many
+/// digits a full range shows (6 = 1.00000, 5 = 5.0000), `over` how far a range
+/// reads past its size (1.5 = 150,000 counts). None = mode not covered.
 pub fn owon_text(
     value: f64,
     mode: MeterMode,
-    held: Option<i32>,
+    ranges: &[&str],
+    live: Option<&str>,
     digits: usize,
-) -> Option<(String, String, i32)> {
+    over: f64,
+) -> Option<(String, String)> {
     if !value.is_finite() || is_meter_overload(value, mode) {
         return None;
     }
-    let a = value.abs();
-    let (base, steps): (i32, &[i32]) = match mode {
-        MeterMode::Vdc | MeterMode::Vac | MeterMode::Adc | MeterMode::Aac => {
-            (if a >= 0.55 { 0 } else { -3 }, &[-3, 0])
-        }
-        MeterMode::Res | MeterMode::Fres => (
-            if a >= 550_000.0 {
-                6
-            } else if a >= 550.0 {
-                3
-            } else {
-                0
-            },
-            &[0, 3, 6],
-        ),
-        _ => return None,
-    };
-    // still in the higher range until the reading drops below 10 % of it
-    let exp = match held {
-        Some(h) if h == base + 3 && steps.contains(&h) && a >= 0.5 * 10f64.powi(h) => h,
-        _ => base,
-    };
-    let n = value / 10f64.powi(exp);
-    let int_digits = |x: f64| format!("{}", x.abs().trunc() as u64).len();
-    let mut dec = digits.saturating_sub(int_digits(n));
-    let mut text = format!("{n:.dec$}");
-    // rounding can add a digit (9.99996 → 10.0000): drop one decimal
-    if let Ok(r) = text.parse::<f64>() {
-        if int_digits(r) > int_digits(n) && dec > 0 {
-            dec -= 1;
-            text = format!("{n:.dec$}");
-        }
+    if !matches!(
+        mode,
+        MeterMode::Vdc
+            | MeterMode::Vac
+            | MeterMode::Adc
+            | MeterMode::Aac
+            | MeterMode::Res
+            | MeterMode::Fres
+    ) {
+        return None;
     }
-    let unit = match (mode, exp) {
-        (MeterMode::Res | MeterMode::Fres, 6) => "MOhm".to_owned(),
-        (MeterMode::Res | MeterMode::Fres, 3) => "kOhm".to_owned(),
-        (_, -3) => format!("m{}", mode.default_unit()),
-        _ => mode.default_unit().to_owned(),
+    let a = value.abs();
+    let size = |l: &str| range_label_parts(l).map(|(n, p)| n * 10f64.powi(prefix_power(p)));
+    // the meter's own range when it fits, else the smallest range that does
+    let label = live
+        .filter(|l| size(l).is_some_and(|r| a <= r * (over + 0.1)))
+        .or_else(|| {
+            ranges
+                .iter()
+                .copied()
+                .find(|l| size(l).is_some_and(|r| a <= r * over))
+        })
+        .or_else(|| ranges.last().copied())?;
+    let (num, prefix) = range_label_parts(label)?;
+    let dec = (digits as i32 - 1 - num.log10().floor() as i32).max(0) as usize;
+    let n = value / 10f64.powi(prefix_power(prefix));
+    let prefix = if prefix == "u" { "μ" } else { prefix };
+    let unit = match mode {
+        MeterMode::Res | MeterMode::Fres => format!("{prefix}Ohm"),
+        _ => format!("{prefix}{}", mode.default_unit()),
     };
-    Some((format!("{text:>10}"), unit, exp))
+    Some((format!("{:>10}", format!("{n:.dec$}")), unit))
 }
 
 pub fn powered_by(ui: &mut egui::Ui) {
@@ -239,29 +260,61 @@ mod tests {
 
     #[test]
     fn owon_screen_digits_and_ranges() {
-        let t = |v: f64, m: MeterMode, held: Option<i32>, d: usize| {
-            let (x, u, _) = owon_text(v, m, held, d).unwrap();
+        let v51 = ["100mV", "1V", "10V", "100V", "1000V"];
+        let r51 = [
+            "100Ohm", "1kOhm", "10kOhm", "100kOhm", "1MOhm", "10MOhm", "100MOhm",
+        ];
+        let t = |v: f64, m: MeterMode, r: &[&str], live: Option<&str>, d: usize, o: f64| {
+            let (x, u) = owon_text(v, m, r, live, d, o).unwrap();
             format!("{} {u}", x.trim())
         };
-        assert_eq!(t(4.72428, MeterMode::Res, None, 5), "4.7243 Ohm");
-        assert_eq!(t(472.428, MeterMode::Res, None, 5), "472.43 Ohm");
-        assert_eq!(t(12513.8, MeterMode::Res, None, 5), "12.514 kOhm");
-        assert_eq!(t(1.14673, MeterMode::Vdc, None, 5), "1.1467 VDC");
+        // XDM1051 (150,000 counts): decimals belong to the range
+        assert_eq!(t(4.72428, MeterMode::Res, &r51, None, 6, 1.5), "4.724 Ohm");
         assert_eq!(
-            t(0.942058, MeterMode::Vdc, None, 5),
-            "0.94206 VDC".replace("0.94206", "0.9421").as_str()
+            t(500.0, MeterMode::Res, &r51, Some("1kOhm"), 6, 1.5),
+            "0.50000 kOhm"
         );
-        assert_eq!(t(0.0123456, MeterMode::Vdc, None, 5), "12.346 mVDC");
-        assert_eq!(t(12.5138, MeterMode::Vdc, None, 5), "12.514 VDC");
-        assert_eq!(t(1.14673, MeterMode::Vdc, None, 4), "1.147 VDC");
-        // coming down from the 5 V range: stays in V until below 0.5 V
-        assert_eq!(t(0.52, MeterMode::Vdc, Some(0), 5), "0.5200 VDC");
-        assert_eq!(t(0.52, MeterMode::Vdc, Some(-3), 5), "520.00 mVDC");
-        assert_eq!(t(0.49, MeterMode::Vdc, Some(0), 5), "490.00 mVDC");
-        assert_eq!(t(520.0, MeterMode::Res, Some(3), 5), "0.5200 kOhm");
-        assert_eq!(t(9.99996, MeterMode::Vdc, None, 5), "10.000 VDC");
-        assert!(owon_text(9.9e37, MeterMode::Res, None, 5).is_none());
-        assert!(owon_text(0.45, MeterMode::Diod, None, 5).is_none());
+        assert_eq!(t(500.0, MeterMode::Res, &r51, None, 6, 1.5), "0.50000 kOhm");
+        assert_eq!(
+            t(120.0, MeterMode::Res, &r51, Some("100Ohm"), 6, 1.5),
+            "120.000 Ohm"
+        );
+        assert_eq!(
+            t(12513.8, MeterMode::Res, &r51, None, 6, 1.5),
+            "12.5138 kOhm"
+        );
+        assert_eq!(t(2.2e6, MeterMode::Res, &r51, None, 6, 1.5), "2.2000 MOhm");
+        assert_eq!(
+            t(1.146734, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
+            "1.14673 VDC"
+        );
+        assert_eq!(
+            t(0.0123456, MeterMode::Vdc, &v51, None, 6, 1.5),
+            "12.346 mVDC"
+        );
+        assert_eq!(
+            t(0.0123456, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
+            "0.01235 VDC"
+        );
+        assert_eq!(
+            t(3.3012, MeterMode::Vdc, &v51, Some("10V"), 6, 1.5),
+            "3.3012 VDC"
+        );
+        assert_eq!(
+            t(-3.3012, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
+            "-3.301 VDC"
+        );
+        // the reported range no longer fits (reading jumped): use the one that does
+        assert_eq!(
+            t(12.0, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
+            "12.0000 VDC"
+        );
+        // XDM1041 (55,000 counts)
+        let v41 = ["50mV", "500mV", "5V", "50V", "500V", "1000V"];
+        assert_eq!(t(1.14673, MeterMode::Vdc, &v41, None, 5, 1.1), "1.1467 VDC");
+        assert_eq!(t(0.3, MeterMode::Vdc, &v41, None, 5, 1.1), "300.00 mVDC");
+        assert!(owon_text(9.9e37, MeterMode::Res, &r51, None, 6, 1.5).is_none());
+        assert!(owon_text(0.45, MeterMode::Diod, &r51, None, 6, 1.5).is_none());
     }
 
     #[test]
