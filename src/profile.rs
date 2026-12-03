@@ -508,7 +508,10 @@ mod tests {
     fn only_one_instance_holds_the_lock() {
         let root = std::env::temp_dir().join(format!("rm-inst-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        assert_eq!(claim_instance_in(&root, std::time::Duration::ZERO), Instance::First);
+        assert_eq!(
+            claim_instance_in(&root, std::time::Duration::ZERO),
+            Instance::First
+        );
         // a second claim (another open handle) is refused and reads the pid
         let second = OpenOptions::new()
             .read(true)

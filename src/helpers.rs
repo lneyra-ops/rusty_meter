@@ -159,7 +159,8 @@ fn prefix_power(prefix: &str) -> i32 {
 
 /// The reading as the OWON XDM screen shows it: the unit and the number of
 /// decimals belong to the meter's range, not to the size of the reading
-/// (XDM1051, 1 kΩ range: 500 Ω reads "0.50000 kΩ"; 100 Ω range: "4.724 Ω").
+/// (XDM1051, 1 kΩ range: 500 Ω reads "0.50000 kΩ"; 10 V range: "00.003 VDC",
+/// with the same leading zeros as the meter).
 /// `ranges` are the meter's range names for this mode ("100mV", "1V", …),
 /// `live` is the range the meter says it is on (RANGE?), `digits` is how many
 /// digits a full range shows (6 = 1.00000, 5 = 5.0000), `over` how far a range
@@ -206,7 +207,21 @@ pub fn owon_text(
         MeterMode::Res | MeterMode::Fres => format!("{prefix}Ohm"),
         _ => format!("{prefix}{}", mode.default_unit()),
     };
-    Some((format!("{:>10}", format!("{n:.dec$}")), unit))
+    // leading zeros like the meter: the 10 V range always shows two digits
+    // before the point ("00.003"), the 100 V range three ("000.12")
+    let int_digits = (num.log10().floor() as i32 + 1).max(1) as usize;
+    let width = int_digits + if dec > 0 { dec + 1 } else { 0 };
+    let sign = if n < 0.0
+        && !format!("{:.dec$}", n.abs())
+            .trim_matches(['0', '.'])
+            .is_empty()
+    {
+        "-"
+    } else {
+        ""
+    };
+    let body = format!("{sign}{:0width$.dec$}", n.abs());
+    Some((format!("{body:>10}"), unit))
 }
 
 pub fn powered_by(ui: &mut egui::Ui) {
@@ -269,7 +284,10 @@ mod tests {
             format!("{} {u}", x.trim())
         };
         // XDM1051 (150,000 counts): decimals belong to the range
-        assert_eq!(t(4.72428, MeterMode::Res, &r51, None, 6, 1.5), "4.724 Ohm");
+        assert_eq!(
+            t(4.72428, MeterMode::Res, &r51, None, 6, 1.5),
+            "004.724 Ohm"
+        );
         assert_eq!(
             t(500.0, MeterMode::Res, &r51, Some("1kOhm"), 6, 1.5),
             "0.50000 kOhm"
@@ -283,14 +301,14 @@ mod tests {
             t(12513.8, MeterMode::Res, &r51, None, 6, 1.5),
             "12.5138 kOhm"
         );
-        assert_eq!(t(2.2e6, MeterMode::Res, &r51, None, 6, 1.5), "2.2000 MOhm");
+        assert_eq!(t(2.2e6, MeterMode::Res, &r51, None, 6, 1.5), "02.2000 MOhm");
         assert_eq!(
             t(1.146734, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
             "1.14673 VDC"
         );
         assert_eq!(
             t(0.0123456, MeterMode::Vdc, &v51, None, 6, 1.5),
-            "12.346 mVDC"
+            "012.346 mVDC"
         );
         assert_eq!(
             t(0.0123456, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
@@ -298,11 +316,28 @@ mod tests {
         );
         assert_eq!(
             t(3.3012, MeterMode::Vdc, &v51, Some("10V"), 6, 1.5),
-            "3.3012 VDC"
+            "03.3012 VDC"
         );
         assert_eq!(
             t(-3.3012, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
-            "-3.301 VDC"
+            "-03.301 VDC"
+        );
+        // leading zeros like the meter (10 V range, Medium: "00.003")
+        assert_eq!(
+            t(0.003, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
+            "00.003 VDC"
+        );
+        assert_eq!(
+            t(-0.003, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
+            "-00.003 VDC"
+        );
+        assert_eq!(
+            t(-0.0001, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
+            "00.000 VDC"
+        );
+        assert_eq!(
+            t(1.5, MeterMode::Vdc, &v51, Some("100V"), 5, 1.5),
+            "001.50 VDC"
         );
         // the reported range no longer fits (reading jumped): use the one that does
         assert_eq!(

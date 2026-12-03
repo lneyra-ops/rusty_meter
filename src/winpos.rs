@@ -218,8 +218,8 @@ pub fn focus_process(pid: Option<u32>) {
     {
         use windows_sys::Win32::Foundation::{HWND, LPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic,
-            IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
+            EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            SW_RESTORE, SetForegroundWindow, ShowWindow,
         };
         struct Find {
             pid: u32,

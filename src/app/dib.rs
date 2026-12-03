@@ -2447,9 +2447,7 @@ impl super::MyApp {
         }
         // Saves, the report and a network copy still running: keep the window
         // open (and responsive) until they finish; app_close_tick closes it.
-        if self.app_close_busy()
-            && (!self.app_close_overdue() || self.job_ui.recorder.busy())
-        {
+        if self.app_close_busy() && (!self.app_close_overdue() || self.job_ui.recorder.busy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dib.toast_pending = Some("Saving before closing…".into());
         }

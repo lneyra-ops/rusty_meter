@@ -913,7 +913,9 @@ impl super::MyApp {
             });
             Ok((p, copy))
         });
-        self.dib.reports.push(super::dib::ReportTask { handle, manual });
+        self.dib
+            .reports
+            .push(super::dib::ReportTask { handle, manual });
         true
     }
 

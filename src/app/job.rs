@@ -373,7 +373,7 @@ impl SaveDone {
         c.notify_all();
     }
     pub fn is_done(&self) -> bool {
-        *self.0 .0.lock().unwrap_or_else(|e| e.into_inner())
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn wait(&self) {
         let (m, c) = &*self.0;
@@ -1216,7 +1216,10 @@ mod tests {
         assert_eq!(unique_after(t, None).format("%.3f").to_string(), ".500");
         assert_eq!(unique_after(t, Some(t)).format("%.3f").to_string(), ".501");
         let later = t + chrono::Duration::milliseconds(5);
-        assert_eq!(unique_after(later, Some(t)), later - chrono::Duration::microseconds(400));
+        assert_eq!(
+            unique_after(later, Some(t)),
+            later - chrono::Duration::microseconds(400)
+        );
     }
 
     #[test]
