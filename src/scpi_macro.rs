@@ -496,6 +496,8 @@ pub fn classify_status_reply(line: &str, waiting: Option<ReplyClass>) -> ReplyCl
     match (class, waiting) {
         (ReplyClass::Auto, Some(ReplyClass::Beep)) => ReplyClass::Beep,
         (ReplyClass::Beep, Some(ReplyClass::Auto)) => ReplyClass::Auto,
+        // RANGE? can answer with a range index: "0" / "1" is that, not AUTO / beep
+        (ReplyClass::Auto | ReplyClass::Beep, Some(ReplyClass::Range)) => ReplyClass::Range,
         (other, _) => other,
     }
 }
@@ -891,6 +893,15 @@ CONF:VOLT:AC 500V
         assert_eq!(
             classify_status_reply("ON", Some(ReplyClass::Auto)),
             ReplyClass::Auto
+        );
+        // a range index while RANGE? is outstanding stays a range
+        assert_eq!(
+            classify_status_reply("1", Some(ReplyClass::Range)),
+            ReplyClass::Range
+        );
+        assert_eq!(
+            classify_status_reply("1.234E+00", Some(ReplyClass::Range)),
+            ReplyClass::Meas
         );
         assert_eq!(classify_reply("50 mV"), ReplyClass::Range);
         assert_eq!(classify_reply("50 V"), ReplyClass::Range);

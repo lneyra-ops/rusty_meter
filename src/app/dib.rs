@@ -96,6 +96,9 @@ pub struct HistWin {
     pub page: usize,
 }
 
+/// (time, work order): identifies a marked reading.
+pub type MarkKey = (String, String);
+
 /// Edit box for a marked reading (a diode pair offers both readings).
 pub struct EditBox {
     /// (time, work order) of each reading: indexes can change while it is open.
@@ -133,7 +136,9 @@ pub struct DibUi {
     pub hist_search: String,
     pub hist_page: usize,
     /// (mark indexes, text) while renaming a line.
-    pub rename: Option<(Vec<usize>, String, bool)>,
+    /// Line rename in progress: (time, work order) of the readings (not list
+    /// positions: a new Mark shifts those), the text, first frame.
+    pub rename: Option<(Vec<MarkKey>, String, bool)>,
     pub conn_pop: bool,
     pub settings_open: bool,
     pub hw: HistWin,
@@ -347,10 +352,15 @@ impl super::MyApp {
         let mut fresh = history::load_marks(&self.job.folder_path());
         // keep marks the files don't hold yet: still being saved in the
         // background, or never saved because no job is open
+        let on_disk: std::collections::HashSet<(&str, &str)> = fresh
+            .iter()
+            .map(|f| (f.ts_raw.as_str(), f.wo.as_str()))
+            .collect();
         let unsaved: Vec<_> = std::mem::take(&mut self.dib.marks)
             .into_iter()
-            .filter(|m| !fresh.iter().any(|f| f.ts_raw == m.ts_raw && f.wo == m.wo))
+            .filter(|m| !on_disk.contains(&(m.ts_raw.as_str(), m.wo.as_str())))
             .collect();
+        drop(on_disk);
         if !unsaved.is_empty() {
             fresh.extend(unsaved);
             fresh.sort_by(|a, b| b.ts_raw.cmp(&a.ts_raw));
@@ -771,13 +781,13 @@ impl super::MyApp {
         }
         let line = self.dib.probe_line.trim().to_owned();
         let note = self.dib.note.trim().to_owned();
-        self.job_write("mark", &line, &note);
+        let saved = self.job_write("mark", &line, &note);
         let row = self.job_row_pub("mark", &line, &note);
         // the exact time saved in the file, so renaming finds this row later
-        let written = if self.job_saves() {
+        let written = if saved {
             self.job_ui.recorder.last_written.clone()
         } else {
-            None // not saved (no job): use the time now, not an older saved row
+            None // not saved: use the time now, not an older saved row
         };
         let (ts, ts_raw) = written.unwrap_or_else(|| {
             let t = chrono::Local::now().naive_local();
@@ -799,12 +809,13 @@ impl super::MyApp {
                 device: row.device,
                 file: self.job_csv_path(),
                 edited: String::new(),
-                unsaved: !self.job_saves(),
+                unsaved: !saved,
             },
         );
         self.dib.note.clear();
         self.dib.hist_page = 0;
-        let saves = self.job_saves();
+        let saves = saved;
+        let failed = !saved && self.job_saves();
         play_saved_sound();
         let v = self.dib.marks[0].display();
         self.dib_toast(
@@ -815,7 +826,13 @@ impl super::MyApp {
                 } else {
                     format!(" · {line}")
                 },
-                if saves { "" } else { " · unsaved (no job)" }
+                if saves {
+                    ""
+                } else if failed {
+                    " · ⚠ could not save to the file (on screen only)"
+                } else {
+                    " · unsaved (no job)"
+                }
             ),
             now,
         );
@@ -1473,7 +1490,7 @@ impl super::MyApp {
         let start = self.dib.hist_page * rows_per_page;
         let page_rows: Vec<&DRow> = drows.iter().skip(start).take(rows_per_page).collect();
 
-        let mut rename_req: Option<(Vec<usize>, String)> = None;
+        let mut rename_req: Option<(Vec<(String, String)>, String)> = None;
         let mut copy_req: Option<String> = None;
         let mut set_dtype: Option<bool> = None;
         let mut edit_req: Option<Vec<usize>> = None;
@@ -1637,7 +1654,11 @@ impl super::MyApp {
                             rr.bottom(),
                         ),
                     );
-                    let renaming = self.dib.rename.as_ref().is_some_and(|r| r.0 == idxs);
+                    let renaming = self
+                        .dib
+                        .rename
+                        .as_ref()
+                        .is_some_and(|r| r.0 == mark_keys(&self.dib.marks, &idxs));
                     if renaming {
                         let mut child = ui.new_child(
                             egui::UiBuilder::new().max_rect(name_rect.shrink2(Vec2::new(0.0, 4.0))),
@@ -1657,8 +1678,7 @@ impl super::MyApp {
                         if esc {
                             self.dib.rename = None;
                         } else if r.lost_focus() || enter {
-                            let t = self.dib.rename.take().map(|r| r.1).unwrap_or_default();
-                            rename_req = Some((idxs.clone(), t));
+                            rename_req = self.dib.rename.take().map(|r| (r.0, r.1));
                         }
                     } else {
                         let line_txt = if m.line.is_empty() {
@@ -1729,7 +1749,8 @@ impl super::MyApp {
                                 || (rresp.clicked()
                                     && (m.line.is_empty() || ui.input(|i| i.modifiers.shift))))
                         {
-                            self.dib.rename = Some((idxs.clone(), m.line.clone(), true));
+                            self.dib.rename =
+                                Some((mark_keys(&self.dib.marks, &idxs), m.line.clone(), true));
                             copy_req = None;
                         } else if on_name && rresp.clicked() && !m.line.is_empty() {
                             copy_req = Some(m.line.clone());
@@ -1989,10 +2010,17 @@ impl super::MyApp {
     }
 
     /// Rename the line of these marks (in memory and in their files).
-    pub(super) fn dib_rename(&mut self, ids: &[usize], text: &str, now: f64) {
+    pub(super) fn dib_rename(&mut self, keys: &[(String, String)], text: &str, now: f64) {
         let mut by_file: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
-        for &i in ids {
-            let m = &mut self.dib.marks[i];
+        for (ts, wo) in keys {
+            let Some(m) = self
+                .dib
+                .marks
+                .iter_mut()
+                .find(|m| &m.ts_raw == ts && &m.wo == wo)
+            else {
+                continue; // gone meanwhile (reloaded)
+            };
             m.line = text.to_owned();
             if m.unsaved {
                 continue; // on screen only
@@ -2010,7 +2038,13 @@ impl super::MyApp {
                 continue; // mark not saved to a file (no job): renamed in memory only
             }
             // Ok(0) = none of those readings were found in the file.
-            if !matches!(history::rename_line(&f, &ts, text), Ok(n) if n > 0) {
+            let n: usize = [Some(f.clone()), file_twin(&f)]
+                .into_iter()
+                .flatten()
+                .filter(|p| p.is_file())
+                .map(|p| history::rename_line(&p, &ts, text).unwrap_or(0))
+                .sum();
+            if n == 0 {
                 ok = false;
             }
         }
@@ -2367,6 +2401,7 @@ impl super::MyApp {
         self.dib_init(&ctx);
         self.dib_apply_view(&ctx);
         self.dib_win_track(&ctx, now);
+        self.dib_meter_log_done(now);
         self.dib_mini_zoom(&ctx);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
             self.dib.settings_open = !self.dib.settings_open;
@@ -2700,6 +2735,7 @@ impl super::MyApp {
                             self.refresh_serial_ports();
                         }
                     }
+                    self.dib_meter_log_row(ui, now);
                     ui.checkbox(&mut self.auto_connect, "Connect automatically")
                         .on_hover_text("Connects to this meter when RailMeter opens, and again by itself when it is plugged back in or switched on. Disconnect turns it off until you press Connect.");
                     let baud = &mut self.baud_rate;
@@ -2972,7 +3008,7 @@ impl super::MyApp {
             cols.push("Value");
         }
         cols.extend(["Note", "Work order", "Device"]);
-        let mut rename_req: Option<(Vec<usize>, String)> = None;
+        let mut rename_req: Option<(Vec<(String, String)>, String)> = None;
         let mut edit_req: Option<Vec<usize>> = None;
         let avail = ui.available_height() - 34.0;
         egui::ScrollArea::vertical()
@@ -3026,7 +3062,11 @@ impl super::MyApp {
                                 pill(ui, &m.mode);
                             }
                             // line (click = copy, double-click / Shift+click / ✎ = rename)
-                            let renaming = self.dib.rename.as_ref().is_some_and(|x| x.0 == idxs);
+                            let renaming = self
+                                .dib
+                                .rename
+                                .as_ref()
+                                .is_some_and(|x| x.0 == mark_keys(&self.dib.marks, &idxs));
                             if renaming {
                                 let (_, text, first) = self.dib.rename.as_mut().unwrap();
                                 let te =
@@ -3041,8 +3081,7 @@ impl super::MyApp {
                                 if esc {
                                     self.dib.rename = None;
                                 } else if te.lost_focus() || enter {
-                                    let t = self.dib.rename.take().map(|x| x.1).unwrap_or_default();
-                                    rename_req = Some((idxs.clone(), t));
+                                    rename_req = self.dib.rename.take().map(|x| (x.0, x.1));
                                 }
                             } else {
                                 let txt = if m.line.is_empty() {
@@ -3063,7 +3102,11 @@ impl super::MyApp {
                                     || (resp.clicked()
                                         && (m.line.is_empty() || ui.input(|i| i.modifiers.shift)))
                                 {
-                                    self.dib.rename = Some((idxs.clone(), m.line.clone(), true));
+                                    self.dib.rename = Some((
+                                        mark_keys(&self.dib.marks, &idxs),
+                                        m.line.clone(),
+                                        true,
+                                    ));
                                 } else if resp.clicked() {
                                     ui.ctx().copy_text(m.line.clone());
                                 }
@@ -3389,6 +3432,94 @@ fn os_work_area(center: egui::Pos2, ppp: f32) -> Option<egui::Rect> {
             egui::pos2(w.right as f32 / ppp, w.bottom as f32 / ppp),
         ))
     }
+}
+
+impl super::MyApp {
+    /// Settings → Meter: record the meter's answers for a minute.
+    fn dib_meter_log_row(&mut self, ui: &mut egui::Ui, now: f64) {
+        let connected = self.connection_state == super::ConnectionState::Connected;
+        ui.horizontal(|ui| {
+            if let Some(left) = super::rawlog::remaining() {
+                ui.label(
+                    RichText::new(format!("Recording the meter log… {left} s"))
+                        .color(Color32::from_rgb(0xff, 0x6b, 0x6b)),
+                );
+                if ui.small_button("Stop").clicked() {
+                    super::rawlog::stop();
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            } else if ui
+                .add_enabled(connected, egui::Button::new("Save a 1-minute meter log"))
+                .on_hover_text(
+                    "Writes what the meter answers, and what RailMeter shows, to a text file \
+                     in the save folder. Change the speed or range during the minute and \
+                     note what the meter's screen shows, to compare.",
+                )
+                .on_disabled_hover_text("Connect to the meter first")
+                .clicked()
+            {
+                let header = format!(
+                    "RailMeter meter log · {} · {}\nmeter: {} ({})\nport: {} · speed: {} · range: {}{}\nstarted: {}",
+                    crate::profile::APP_NAME,
+                    super::VERSION,
+                    self.curr_meter,
+                    self.device.lock().map(|d| d.clone()).unwrap_or_default(),
+                    self.serial_port,
+                    self.ratecmd.get_opt(self.curr_rate).0,
+                    if self.meter_auto_range { "auto" } else { "manual" },
+                    self.live_range
+                        .as_ref()
+                        .map(|(_, r)| format!(" (meter says {r})"))
+                        .unwrap_or_default(),
+                    chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                );
+                match super::rawlog::start(&self.job.folder_path(), &header) {
+                    Ok(p) => self.dib_toast(
+                        format!(
+                            "Meter log started (1 min) · {}",
+                            p.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                        ),
+                        now,
+                    ),
+                    Err(e) => self.dib_toast(format!("⚠ Could not start the meter log: {e}"), now),
+                }
+            }
+        });
+    }
+
+    /// Tell the user once a meter log has finished.
+    pub(super) fn dib_meter_log_done(&mut self, now: f64) {
+        if super::rawlog::active() {
+            let _ = super::rawlog::remaining(); // closes it once the minute is up
+        }
+        if let Some(p) = super::rawlog::take_done() {
+            self.dib_toast(
+                format!(
+                    "Meter log saved · {}",
+                    p.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                ),
+                now,
+            );
+        }
+    }
+}
+
+/// The day file's _part2 file, or the day file of a _part2 file.
+fn file_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let stem = path.file_stem()?.to_str()?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("xlsx");
+    Some(match stem.strip_suffix("_part2") {
+        Some(main) => path.with_file_name(format!("{main}.{ext}")),
+        None => job::part2_path(path),
+    })
+}
+
+/// (time, work order) of these marks: what stays the same when the list moves.
+fn mark_keys(marks: &[Mark], idxs: &[usize]) -> Vec<(String, String)> {
+    idxs.iter()
+        .filter_map(|&i| marks.get(i))
+        .map(|m| (m.ts_raw.clone(), m.wo.clone()))
+        .collect()
 }
 
 /// "full", "mini" (tall) or "compact": each remembers its own place.
@@ -3717,7 +3848,15 @@ impl super::MyApp {
         if !m.unsaved {
             // the open file must be closed before rewriting it
             self.job_ui.recorder.close();
-            if !matches!(history::change_mark(&m.file, &m.ts_raw, c), Ok(n) if n > 0) {
+            // a reading saved while the file was open in Excel can be in both
+            // the day file and its _part2 file: change it in both
+            let n: usize = [Some(m.file.clone()), file_twin(&m.file)]
+                .into_iter()
+                .flatten()
+                .filter(|f| f.is_file())
+                .map(|f| history::change_mark(&f, &m.ts_raw, c).unwrap_or(0))
+                .sum();
+            if n == 0 {
                 self.dib_reload_marks();
                 self.dib_toast(
                     "⚠ Could not change the reading in its file (open in Excel?)",

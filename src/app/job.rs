@@ -289,11 +289,13 @@ impl Row {
             value: self.value,
             unit: self.unit.clone(),
             shown: self.shown.clone(),
-            line: self.line.clone(),
-            note: self.note.clone(),
+            // an Excel cell holds 32,767 characters; one longer text would
+            // make every save of the day fail
+            line: cap_text(&self.line),
+            note: cap_text(&self.note),
             diode_type: self.diode_type.clone(),
-            wo: self.wo.clone(),
-            device: self.device.clone(),
+            wo: cap_text(&self.wo),
+            device: cap_text(&self.device),
             ..Default::default()
         };
         r.set_time(ts);
@@ -348,6 +350,11 @@ impl Recorder {
                 Err(e) => {
                     // never overwrite a file we could not read: move it aside
                     self.quarantine(path, &e);
+                    if path.is_file() {
+                        // an unreadable file that could not be moved (locked):
+                        // don't record over it – the next row tries again
+                        return Err(e);
+                    }
                     Vec::new()
                 }
             }
@@ -437,6 +444,14 @@ impl Recorder {
         }
     }
 
+    /// Start a background save of anything not saved yet (never waits).
+    pub fn flush(&mut self) {
+        self.collect(false);
+        if self.path.is_some() && self.saved < self.rows.len() {
+            self.save(false);
+        }
+    }
+
     /// Result of a finished background save.
     fn collect(&mut self, wait: bool) {
         let done = self.worker.as_ref().is_some_and(|w| w.is_finished());
@@ -512,7 +527,17 @@ impl Recorder {
     pub fn add_rows(&mut self, path: &Path, recs: Vec<Rec>) -> io::Result<()> {
         self.ensure(path)?;
         self.collect(true); // a save in flight would bring back its own row count
-        self.rows.extend(recs);
+        self.rows.extend(recs.into_iter().map(|mut r| {
+            // whole milliseconds, like every other row, so it reads back the same
+            if let Some(t) = r.ts {
+                use chrono::Timelike;
+                r.set_time(
+                    t.with_nanosecond(t.nanosecond() / 1_000_000 * 1_000_000)
+                        .unwrap_or(t),
+                );
+            }
+            r
+        }));
         self.rows.sort_by(|a, b| a.ts_raw.cmp(&b.ts_raw));
         // older rows now sit between saved ones: the whole file is out of date
         self.saved = 0;
@@ -551,6 +576,14 @@ impl Recorder {
         self.saved_part2 = 0;
         self.part2_merged = false;
         self.dirty_at = None;
+    }
+}
+
+/// At most 2,000 characters (far below Excel's per-cell limit).
+fn cap_text(s: &str) -> String {
+    match s.char_indices().nth(2000) {
+        Some((i, _)) => s[..i].to_owned(),
+        None => s.to_owned(),
     }
 }
 
@@ -1014,5 +1047,106 @@ mod tests {
         assert!(job_matches(&j, "iphone", SearchScope::Device));
         assert!(!job_matches(&j, "iphone", SearchScope::WorkOrder));
         assert!(!job_matches(&j, "galaxy", SearchScope::All));
+    }
+}
+
+#[cfg(test)]
+mod soak {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn soak_full_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-009999_iPhone-12_2026-12-03.xlsx");
+        let t0 = chrono::NaiveDateTime::parse_from_str(
+            "2026-12-03 08:00:00.000",
+            super::super::store::TS_FMT,
+        )
+        .unwrap();
+        // 8 hours, a row a second, a mark every 30 s
+        let rows: Vec<Rec> = (0..28_800)
+            .map(|i| {
+                let mut r = Rec {
+                    kind: if i % 30 == 0 {
+                        "mark".into()
+                    } else {
+                        "auto".into()
+                    },
+                    mode: "VDC".into(),
+                    value: 1.0 + (i as f64 * 0.001).sin(),
+                    unit: "VDC".into(),
+                    shown: "1.00000 VDC".into(),
+                    line: if i % 30 == 0 {
+                        format!("PP_LINE_{}", i / 30 % 40)
+                    } else {
+                        String::new()
+                    },
+                    wo: "BMP-WO-009999".into(),
+                    device: "iPhone 12".into(),
+                    ..Default::default()
+                };
+                r.set_time(t0 + chrono::Duration::seconds(i));
+                r
+            })
+            .collect();
+        if let Ok(out) = std::env::var("SOAK_OUT") {
+            // a full day for the live soak run: the job's file for today
+            let today = chrono::Local::now().date_naive();
+            let rows: Vec<Rec> = rows
+                .iter()
+                .map(|r| {
+                    let mut r = r.clone();
+                    let t = r.ts.unwrap();
+                    r.wo = "BMP-WO-007400".into();
+                    r.device = "iPad Air 4".into();
+                    r.set_time(today.and_time(t.time()) - chrono::Duration::hours(8));
+                    r
+                })
+                .collect();
+            super::super::store::write_file(std::path::Path::new(&out), &rows).unwrap();
+            return;
+        }
+        let t = std::time::Instant::now();
+        super::super::store::write_file(&path, &rows).unwrap();
+        let w = t.elapsed();
+        let size = std::fs::metadata(&path).unwrap().len() / 1024;
+        let t = std::time::Instant::now();
+        let back = super::super::store::try_read_file(&path).unwrap();
+        let r = t.elapsed();
+        assert_eq!(back.len(), 28_800);
+        // what the 30 s autosave did: close (save) + reload on the next row
+        let mut rec = Recorder::default();
+        rec.ensure(&path).unwrap();
+        let row = Row {
+            kind: "auto",
+            wo: "BMP-WO-009999".into(),
+            device: "iPhone 12".into(),
+            ..Default::default()
+        };
+        rec.write(&path, &row).unwrap();
+        let t = std::time::Instant::now();
+        rec.close();
+        let c = t.elapsed();
+        let t = std::time::Instant::now();
+        rec.write(&path, &row).unwrap();
+        let reload = t.elapsed();
+        let t = std::time::Instant::now();
+        let marks = super::super::history::load_marks(dir.path());
+        let lm = t.elapsed();
+        let t = std::time::Instant::now();
+        let rep = super::super::report::make_job_report(&super::super::report::ReportInput {
+            folder: dir.path(),
+            wo: "BMP-WO-009999",
+            device: "iPhone 12",
+            lang: "es",
+            shop: "Dibary",
+        });
+        let rp = t.elapsed();
+        rec.close();
+        println!(
+            "SOAK file {size} KB | write {w:?} | read {r:?} | autosave close {c:?} + reload {reload:?} | load_marks {} in {lm:?} | report {:?} in {rp:?}",
+            marks.len(),
+            rep.map(|p| std::fs::metadata(p).map(|m| m.len() / 1024).unwrap_or(0))
+        );
     }
 }

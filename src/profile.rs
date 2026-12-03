@@ -270,7 +270,20 @@ fn list_profiles_in(root: &Path) -> Vec<ListedProfile> {
         let folder = entry.file_name().to_string_lossy().to_ascii_lowercase();
         // Leftover settings of a closed profile-picker window: remove it.
         if let Some(pid) = folder.strip_prefix("rustymeter-unsaved-") {
-            if pid != std::process::id().to_string() {
+            // another picker window that is still open saves into its folder
+            // every 30 s: only remove folders nobody touched for 10 minutes
+            let dir = entry.path();
+            let stale = [
+                dir.clone(),
+                dir.join("app.ron"),
+                dir.join("data").join("app.ron"),
+            ]
+            .iter()
+            .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+            .filter_map(|t| t.elapsed().ok())
+            .min()
+            .is_some_and(|age| age > std::time::Duration::from_secs(600));
+            if pid != std::process::id().to_string() && stale {
                 let _ = fs::remove_dir_all(entry.path());
             }
             continue;

@@ -38,6 +38,7 @@ mod job_ui;
 mod macros;
 #[cfg(not(target_arch = "wasm32"))]
 mod profile_ui;
+mod rawlog;
 mod recording;
 mod report;
 mod serial;
@@ -1130,6 +1131,9 @@ impl MyApp {
         }
         self.metermode = mode;
         self.curr_unit = unit.unwrap_or(mode.default_unit()).to_owned();
+        // the last reading and range belong to the old mode
+        self.curr_meas = f64::NAN;
+        self.live_range = None;
         self.values = VecDeque::new();
         self.psu_curr_trace = VecDeque::new();
         self.psu_power_trace = VecDeque::new();

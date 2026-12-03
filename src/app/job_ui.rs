@@ -93,15 +93,18 @@ impl super::MyApp {
     }
 
     /// Write one row now (auto or mark). Errors show in the header.
-    pub(super) fn job_write(&mut self, kind: &'static str, line: &str, note: &str) {
+    /// Write one row to the job's file. true = it is in the file (or being saved).
+    pub(super) fn job_write(&mut self, kind: &'static str, line: &str, note: &str) -> bool {
         if !self.curr_meas.is_finite() || self.scpi_is_psu || !self.job_saves() {
-            return;
+            return false;
         }
         let row = self.job_row(kind, line, note);
         let path = self.job_csv_path();
-        if self.job_ui.recorder.write(&path, &row).is_ok() {
+        let ok = self.job_ui.recorder.write(&path, &row).is_ok();
+        if ok {
             self.job_ui.saved = false;
         }
+        ok
     }
 
     /// Called every frame: one automatic row per interval while recording.

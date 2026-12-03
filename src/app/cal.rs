@@ -109,7 +109,11 @@ pub fn suggested_offset(points: &[CalPoint]) -> Option<f64> {
     if points.is_empty() {
         return None;
     }
-    Some((points.iter().map(|p| p.set - p.measured).sum::<f64>() / points.len() as f64).round())
+    // + 0.0 turns a rounded -0 into 0
+    Some(
+        (points.iter().map(|p| p.set - p.measured).sum::<f64>() / points.len() as f64).round()
+            + 0.0,
+    )
 }
 
 pub fn tools_path(folder: &Path) -> PathBuf {
@@ -185,7 +189,8 @@ impl Heat {
 
     /// Feed one reading at time `now`.
     pub fn feed(&mut self, now: f64, t: f64, tol: f64) {
-        if !t.is_finite() {
+        // probe off / open sensor (the meter's OL value): not a temperature
+        if !usable_temp(t) {
             return;
         }
         if t < self.set - tol {
@@ -460,10 +465,12 @@ impl super::MyApp {
             cell(
                 &mut cols[1],
                 "Measured",
-                if meas.is_finite() && connected {
+                if !connected || meas.is_nan() {
+                    "—".into()
+                } else if usable_temp(meas) {
                     format!("{meas:.1} °C")
                 } else {
-                    "—".into()
+                    "OL".into() // probe off / open sensor
                 },
                 CYAN,
             );
@@ -916,6 +923,10 @@ impl super::MyApp {
             self.dib.cal.tools.retain(|x| x.id != t.id);
             if self.dib.cal.selected == Some(t.id) {
                 self.dib.cal.selected = self.dib.cal.tools.first().map(|x| x.id);
+                // the points belonged to the deleted tool
+                self.dib.cal.points.clear();
+                self.dib.cal.heat = None;
+                self.dib.cal.set = None;
             }
             self.dib.cal.confirm_delete = false;
             self.cal_save(now);
@@ -934,6 +945,10 @@ impl super::MyApp {
             if new {
                 t.id = self.dib.cal.tools.iter().map(|x| x.id).max().unwrap_or(0) + 1;
                 self.dib.cal.selected = Some(t.id);
+                // a new tool starts with no points (not the last tool's)
+                self.dib.cal.points.clear();
+                self.dib.cal.heat = None;
+                self.dib.cal.set = None;
                 self.dib.cal.tools.push(t.clone());
             } else if let Some(x) = self.dib.cal.tools.iter_mut().find(|x| x.id == t.id) {
                 *x = t.clone();
@@ -991,6 +1006,7 @@ mod tests {
         };
         h.feed(0.0, 300.0, 5.0);
         h.feed(1.0, 280.0, 5.0);
+        h.feed(1.5, 9.9e37, 5.0); // probe lifted: ignored
         assert!(h.reached.is_none() && h.overshoot().is_none());
         h.feed(2.0, 203.0, 5.0);
         assert_eq!(h.reached, Some(2.0));

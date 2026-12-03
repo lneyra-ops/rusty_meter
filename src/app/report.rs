@@ -427,7 +427,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
             r += 1;
         }
         r += 2;
-        ws.write_string(r, 0, &tr.t("Measured with an OWON XDM1051 bench multimeter. Readings are saved automatically every second.", "Medido con un multímetro de banco OWON XDM1051. Las lecturas se guardan cada segundo."), Some(&label)).map_err(e)?;
+        ws.write_string(r, 0, &tr.t("Measured with an OWON XDM1051 bench multimeter. Readings are saved automatically while the job is open.", "Medido con un multímetro de banco OWON XDM1051. Las lecturas se guardan solas mientras el trabajo está abierto."), Some(&label)).map_err(e)?;
         ws.activate();
     }
 
@@ -710,7 +710,7 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
             tr.t("Marked readings: only the readings you saved with Mark. Use the arrows in the header to filter.", "Lecturas marcadas: solo las que guardó con Mark. Use las flechas del encabezado para filtrar."),
             tr.t("All readings: every reading saved during the job (one per second).", "Todas las lecturas: cada lectura guardada durante el trabajo (una por segundo)."),
             tr.t("Diode: Indirect = red probe on ground; Direct = black probe on ground. Under 50 mV means a short.", "Diodo: Indirecto = punta roja a tierra; Directo = punta negra a tierra. Menos de 50 mV es un corto."),
-            tr.t("The CSV files in the same folder are the original recordings; this file is made from them.", "Los archivos CSV en la misma carpeta son las grabaciones originales; este archivo se hace a partir de ellos."),
+            tr.t("The recording files (.xlsx, one per work order, device and day) in the same folder are the originals; this file is made from them.", "Los archivos de grabación (.xlsx, uno por orden, equipo y día) en la misma carpeta son los originales; este archivo se hace a partir de ellos."),
         ];
         for (i, l) in lines.iter().enumerate() {
             ws.write_string(

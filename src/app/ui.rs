@@ -956,7 +956,11 @@ impl super::MyApp {
 
     /// Called by the framework to save state before shutdown.
     pub fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.job_ui.recorder.close();
+        // eframe calls this every 30 s too: only start a background save here.
+        // (Closing the file rewrote the whole day on the screen thread and
+        // read it back on the next row – a freeze that grew all day.) The
+        // file is closed for good in app_close_requested.
+        self.job_ui.recorder.flush();
         // Save recording data if recording is active
         if self.recording_active {
             self.save_recording_data();
@@ -967,8 +971,33 @@ impl super::MyApp {
         eframe::set_value(storage, eframe::APP_KEY, self);
     }
 
+    /// RAILMETER_FRAMELOG=1: print every pause of the window over 150 ms
+    /// (test aid for the soak test; nothing happens without the variable).
+    fn frame_log(&self) {
+        use std::sync::{Mutex, OnceLock};
+        static ON: OnceLock<bool> = OnceLock::new();
+        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        if !*ON.get_or_init(|| std::env::var("RAILMETER_FRAMELOG").is_ok()) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = *last {
+            let gap = now - prev;
+            if gap > std::time::Duration::from_millis(150) {
+                eprintln!(
+                    "FRAMEGAP {} ms at {}",
+                    gap.as_millis(),
+                    chrono::Local::now().format("%H:%M:%S")
+                );
+            }
+        }
+        *last = Some(now);
+    }
+
     /// Called each time the UI needs repainting, which may be many times per second.
     pub fn update(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame_log();
         let is_web = cfg!(target_arch = "wasm32");
         let mut connect_now = false;
 
@@ -1069,12 +1098,14 @@ impl super::MyApp {
         let poll_serial_rx = true;
 
         if poll_serial_rx {
+            let mut got_new = false;
             if let Some(ref mut rx) = self.serial_rx {
                 loop {
                     match rx.try_recv() {
                         Ok(Some(meas)) => {
                             self.curr_meas = meas;
                             self.last_sample_time = ui.ctx().input(|i| i.time);
+                            got_new = true;
                             self.got_reading = true;
                         }
                         Ok(None) => {}
@@ -1085,6 +1116,10 @@ impl super::MyApp {
                         }
                     }
                 }
+            }
+            if got_new && super::rawlog::active() {
+                let (v, u) = self.lcd_text();
+                super::rawlog::note("shown", &format!("{} {u}", v.trim()));
             }
         }
 
@@ -1259,7 +1294,7 @@ impl super::MyApp {
                         self.agent_open = true;
                     }
                     if !is_web && ui.button("Quit").clicked() {
-                        self.disconnect(); // Use disconnect method instead of partial cleanup
+                        // the close path disconnects and waits for the release commands
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
@@ -1546,10 +1581,9 @@ impl super::MyApp {
 
             // ensure repaint based on update intervals
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(std::cmp::min(
-                    self.graph_update_interval_ms,
-                    self.poll_interval_ms,
-                )));
+                .request_repaint_after(std::time::Duration::from_millis(
+                    std::cmp::min(self.graph_update_interval_ms, self.poll_interval_ms).max(30),
+                ));
         });
     }
 }

@@ -159,6 +159,8 @@ pub struct GraphState {
     drag_from: Option<f64>,
     pan_from: Option<(f32, f64)>,
     pub want_png: Option<Rect>,
+    /// Mouse-wheel travel not yet turned into a zoom step (one notch = one step).
+    wheel: f32,
 }
 
 impl Default for GraphState {
@@ -173,6 +175,7 @@ impl Default for GraphState {
             measure: None,
             drag_from: None,
             pan_from: None,
+            wheel: 0.0,
             want_png: None,
         }
     }
@@ -421,19 +424,32 @@ impl GraphState {
 
         // the line (min/max per pixel keeps spikes)
         let cols = plot.width().max(1.0) as usize;
-        let dec = decimate(&visible, t0, t1, cols);
         let w = LINE_W[self.line_w % LINE_W.len()];
         let clip = |v: f64| v.clamp(lo, hi);
-        let mut pts: Vec<Pos2> = Vec::with_capacity(dec.len() * 2);
-        for &(t, a, b) in &dec {
-            let x = x_of(t);
-            pts.push(Pos2::new(x, y_of(clip(a))));
-            if (b - a).abs() > 0.0 {
-                pts.push(Pos2::new(x, y_of(clip(b))));
+        // a gap (probes lifted = OL, no reading) is left open, not bridged
+        // with a straight line that shows values that were never measured
+        let mut start = 0;
+        for i in 1..=visible.len() {
+            let gap = i == visible.len() || visible[i].0 - visible[i - 1].0 > 1.0;
+            if !gap {
+                continue;
             }
-        }
-        if pts.len() >= 2 {
-            painter.add(Shape::line(pts, Stroke::new(w, CYAN)));
+            let seg = &visible[start..i];
+            start = i;
+            let dec = decimate(seg, t0, t1, cols);
+            let mut pts: Vec<Pos2> = Vec::with_capacity(dec.len() * 2);
+            for &(t, a, b) in &dec {
+                let x = x_of(t);
+                pts.push(Pos2::new(x, y_of(clip(a))));
+                if (b - a).abs() > 0.0 {
+                    pts.push(Pos2::new(x, y_of(clip(b))));
+                }
+            }
+            if pts.len() >= 2 {
+                painter.add(Shape::line(pts, Stroke::new(w, CYAN)));
+            } else if let Some(p) = pts.first() {
+                painter.circle_filled(*p, w.max(1.5), CYAN);
+            }
         }
         if let Some(&(t, v)) = visible.last() {
             painter.circle_filled(Pos2::new(x_of(t), y_of(clip(v))), 2.5, CYAN);
@@ -460,11 +476,18 @@ impl GraphState {
                     self.view_end =
                         (self.view_end - d as f64 / plot.width() as f64 * span).min(now);
                 }
-            } else if dy.abs() > 0.5 {
-                if dy > 0.0 && self.span_idx > 0 {
-                    self.span_idx -= 1;
-                } else if dy < 0.0 && self.span_idx + 1 < SPANS.len() {
-                    self.span_idx += 1;
+            } else if dy.abs() > 0.0 {
+                // egui spreads one wheel notch over several frames: add it up
+                // and zoom one step per notch
+                self.wheel += dy;
+                if self.wheel >= 40.0 {
+                    self.wheel = 0.0;
+                    self.span_idx = self.span_idx.saturating_sub(1);
+                } else if self.wheel <= -40.0 {
+                    self.wheel = 0.0;
+                    if self.span_idx + 1 < SPANS.len() {
+                        self.span_idx += 1;
+                    }
                 }
             }
         }
@@ -523,9 +546,12 @@ impl GraphState {
                 Pos2::new(x_of(b), plot.bottom()),
             );
             painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(80, 160, 255, 28));
+            // (OL readings are not values; the trace is in time order)
+            let from = trace.partition_point(|p| p.0 < a);
             let pts: Vec<f64> = trace
-                .iter()
-                .filter(|p| p.0 >= a && p.0 <= b && p.1.is_finite())
+                .range(from..)
+                .take_while(|p| p.0 <= b)
+                .filter(|p| p.1.is_finite() && p.1.abs() < 1e9)
                 .map(|p| p.1)
                 .collect();
             if let (Some(first), Some(last)) = (pts.first(), pts.last()) {

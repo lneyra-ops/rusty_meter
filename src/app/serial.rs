@@ -317,6 +317,7 @@ const NO_REPLY_LIMIT: Duration = Duration::from_secs(10);
 const MAX_LINE_BUF: usize = 64 * 1024;
 
 fn write_cmd(serial: &mut SerialStream, cmd: &str, debug: bool) -> bool {
+    super::rawlog::note("sent", cmd);
     if debug {
         println!("Sending: {:?}", cmd);
     }
@@ -512,6 +513,7 @@ impl super::MyApp {
                                                         if trimmed.is_empty() {
                                                             continue;
                                                         }
+                                                        super::rawlog::note("got", trimmed);
                                                         handle_line(
                                                             &mut session,
                                                             trimmed,
@@ -692,6 +694,7 @@ async fn handle_line(
     let waiting = match session.status {
         Some(StatusStep::Beep) => Some(scpi_macro::ReplyClass::Beep),
         Some(StatusStep::Auto) => Some(scpi_macro::ReplyClass::Auto),
+        Some(StatusStep::Range) => Some(scpi_macro::ReplyClass::Range),
         _ => None,
     };
     let class = scpi_macro::classify_status_reply(unquoted, waiting);
