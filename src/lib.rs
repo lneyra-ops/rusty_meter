@@ -20,6 +20,7 @@ pub mod victor_dm1107;
 mod victor_es519xx;
 #[cfg(not(target_arch = "wasm32"))]
 mod victor_fs9922;
+pub mod winpos;
 
 /// The RailMeter icon for windows (main window, Settings window).
 pub fn app_icon() -> egui::IconData {

@@ -153,6 +153,19 @@ pub struct DibUi {
     pub mini_btns_w: f32,
     pub hk_problems: Vec<(String, String)>,
     pub applied_view: Option<(bool, bool, bool, i32)>,
+    /// Last place of each window kind (full / mini / compact), in screen pixels.
+    pub win: crate::winpos::Saved,
+    /// The saved places changed at this time and are not in the file yet.
+    pub win_dirty: Option<f64>,
+    /// A window move in progress: (target, step, frames waited).
+    pub placing: Option<(crate::winpos::Geom, u8, u8)>,
+    /// Frames waited for the window to report its title bar and borders.
+    pub win_wait: u8,
+    /// Times the current move was done again because it didn't take.
+    pub place_tries: u8,
+    /// Zoom seen last frame, and when it last changed: the window rects of
+    /// that frame are still in the old zoom's units, so they are not recorded.
+    pub win_zoom: (f32, f64),
     pub png_rect: Option<egui::Rect>,
     pub toast: Option<(String, f64)>,
     /// A message from code that has no clock; shown on the next frame.
@@ -201,6 +214,12 @@ impl Default for DibUi {
             mini_btns_w: 210.0,
             hk_problems: Vec::new(),
             applied_view: None,
+            win: crate::winpos::load(),
+            win_dirty: None,
+            placing: None,
+            win_wait: 0,
+            place_tries: 0,
+            win_zoom: (1.0, -100.0),
             png_rect: None,
             toast: None,
             toast_pending: None,
@@ -388,59 +407,212 @@ impl super::MyApp {
             None => min,
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
-        if first && !mini {
-            // keep the size Windows remembered, unless it no longer fits this screen
-            if let (Some(m), Some(w), Some(r)) =
-                (room, work, ctx.input(|i| i.viewport().inner_rect))
-            {
-                let outer_top = ctx.input(|i| i.viewport().outer_rect).map(|o| o.top());
-                let under_dock = outer_top.is_some_and(|t| t < w.top() - 1.0);
-                if r.width() > m.x || r.height() > m.y || r.width() < min.x || under_dock {
-                    let fit = Vec2::new(r.width().max(min.x).min(m.x), r.height().min(m.y));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(w.min));
+        // same window kind (only Pinned changed): nothing to move
+        let kind = win_kind(mini, compact);
+        if before.is_some_and(|b| win_kind(b.0, b.2) == kind) {
+            return;
+        }
+        // a new window reports its title bar and borders a few frames late on
+        // some systems: wait for them (they decide what fits on the screen)
+        let cur = win_now(ctx);
+        let unframed = cur.is_some_and(|c| c.fw == 0 && c.fh == 0);
+        if cur.is_none() || (first && unframed && self.dib.win_wait < 20) {
+            if cur.is_some() {
+                self.dib.win_wait += 1;
+                ctx.request_repaint();
+            }
+            // (no size at all = minimized: wait for it without spinning)
+            self.dib.applied_view = before; // try again next frame
+            return;
+        }
+        let Some(cur) = cur else { return };
+        let mons = self.win_monitors(ctx, &cur);
+        // the place this kind of window had last time, else a default one
+        let target = match self.dib.win.get(kind).filter(crate::winpos::sane) {
+            Some(g) => g,
+            None => {
+                let m = crate::winpos::monitor_for(&cur, &mons).copied();
+                let sc = cur.scale;
+                let px = |pt: f32| (pt * sc).round() as i32;
+                let (mw, mh) = m
+                    .map(|m| (m.right - m.left, m.bottom - m.top))
+                    .unwrap_or((px(1440.0), px(940.0)));
+                let (w, h) = if !mini {
+                    let (w, h) = self.job.full_size.unwrap_or((1440.0, 940.0));
+                    (px(w), px(h))
+                } else if compact {
+                    (px(480.0), px(260.0))
+                } else {
+                    (px(480.0), mh) // as tall as the usable screen
+                };
+                let (x, y) = match (m, mini) {
+                    // full window: middle of the screen
+                    (Some(m), false) => (
+                        m.left + (mw - w - cur.fw) / 2,
+                        m.top + (mh - h - cur.fh) / 2,
+                    ),
+                    // mini: where the window is, from the top of the screen
+                    (Some(m), true) if !compact => (cur.x, m.top),
+                    _ => (cur.x, cur.y),
+                };
+                crate::winpos::Geom {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fw: cur.fw,
+                    fh: cur.fh,
+                    scale: sc,
+                    maximized: false,
                 }
-            }
-            return;
-        }
-        // only the screen changed while in the full window: leave it alone
-        if !mini && before.is_some_and(|b| !b.0 && b.2 == compact) {
-            return;
-        }
-        let size = if mini {
-            if compact {
-                Vec2::new(480.0, 260.0)
-            } else {
-                // full height of the usable area (taskbar and docks left free)
-                let h = room.map(|m| m.y).unwrap_or(900.0).max(480.0);
-                Vec2::new(480.0, h)
-            }
-        } else {
-            let want = self
-                .job
-                .full_size
-                .map(|(w, h)| Vec2::new(w, h))
-                .unwrap_or(Vec2::new(1440.0, 940.0));
-            // never bigger than the screen (e.g. a 14" laptop at 150 %)
-            match room {
-                Some(m) => Vec2::new(want.x.min(m.x), want.y.min(m.y)),
-                None => want,
             }
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        let target = crate::winpos::fit(&target, &mons);
         self.dib.sized_at = ctx.input(|i| i.time);
-        if mini && !compact {
-            // start at the top of the usable area (below a top dock) so the
-            // whole window is visible
-            if let (Some(r), Some(w)) = (ctx.input(|i| i.viewport().outer_rect), work) {
-                if (r.top() - w.top()).abs() > 1.0 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                        r.left()
-                            .clamp(w.left(), (w.right() - r.width()).max(w.left())),
-                        w.top(),
-                    )));
+        // already there (the usual start): leave the window alone
+        let near = |a: i32, b: i32| (a - b).abs() <= 2;
+        if first
+            && cur.maximized == target.maximized
+            && (cur.maximized
+                || (near(cur.x, target.x)
+                    && near(cur.y, target.y)
+                    && near(cur.w, target.w)
+                    && near(cur.h, target.h)))
+        {
+            return;
+        }
+        self.dib.place_tries = 0;
+        self.dib.placing = Some((target, 0, 0));
+    }
+
+    /// The monitors to place a window on. Where the system can't list them,
+    /// the usable area of the screen the window is on stands in.
+    fn win_monitors(
+        &self,
+        ctx: &egui::Context,
+        cur: &crate::winpos::Geom,
+    ) -> Vec<crate::winpos::Mon> {
+        let mons = crate::winpos::monitors();
+        if !mons.is_empty() {
+            return mons;
+        }
+        let ppp = ctx.pixels_per_point();
+        work_area(ctx)
+            .map(|w| crate::winpos::Mon {
+                left: (w.left() * ppp).round() as i32,
+                top: (w.top() * ppp).round() as i32,
+                right: (w.right() * ppp).round() as i32,
+                bottom: (w.bottom() * ppp).round() as i32,
+                scale: cur.scale,
+                primary: true,
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Move the window to its place in steps (position, then size, then
+    /// maximize): a move to a monitor with another scale changes the size, so
+    /// the size is set after the move has settled.
+    fn dib_place_step(&mut self, ctx: &egui::Context) {
+        let Some((g, step, waited)) = self.dib.placing else {
+            return;
+        };
+        ctx.request_repaint();
+        if waited > 0 {
+            self.dib.placing = Some((g, step, waited - 1));
+            return;
+        }
+        let ppp = ctx.pixels_per_point().max(0.1);
+        let pos = egui::pos2(g.x as f32 / ppp, g.y as f32 / ppp);
+        if std::env::var("RAILMETER_WINDEBUG").is_ok() {
+            eprintln!(
+                "place step {step} target {g:?} ppp {ppp} zoom {} now {:?}",
+                ctx.zoom_factor(),
+                win_now(ctx)
+            );
+        }
+        match step {
+            0 => {
+                if ctx.input(|i| i.viewport().maximized) == Some(true) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                    self.dib.placing = Some((g, 0, 3)); // then move it
+                    return;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                self.dib.placing = Some((g, 1, 3));
+            }
+            1 => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                    g.w as f32 / ppp,
+                    g.h as f32 / ppp,
+                )));
+                self.dib.placing = Some((g, 2, 3));
+            }
+            2 => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                self.dib.placing = Some((g, 3, 4));
+            }
+            _ => {
+                // did it take? (a move across monitors with different scales
+                // can change the size once more) – if not, do it again
+                let near = |a: i32, b: i32| (a - b).abs() <= 3;
+                let ok = win_now(ctx).is_none_or(|c| {
+                    near(c.w, g.w) && near(c.h, g.h) && near(c.x, g.x) && near(c.y, g.y)
+                });
+                if !ok && self.dib.place_tries < 2 {
+                    self.dib.place_tries += 1;
+                    self.dib.placing = Some((g, 0, 0));
+                    return;
+                }
+                if g.maximized {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                }
+                self.dib.placing = None;
+            }
+        }
+        self.dib.sized_at = ctx.input(|i| i.time);
+    }
+
+    /// Remember where the window is (per window kind), and write it to the
+    /// file a moment after it stops changing.
+    pub(super) fn dib_win_track(&mut self, ctx: &egui::Context, now: f64) {
+        self.dib_place_step(ctx);
+        let zoom = ctx.zoom_factor();
+        if (zoom - self.dib.win_zoom.0).abs() > 0.0005 {
+            self.dib.win_zoom = (zoom, now);
+        }
+        let want = (self.job.mini, self.job.pinned, self.job.compact, 0);
+        if self.dib.placing.is_none()
+            && now - self.dib.win_zoom.1 > 0.25
+            && self.dib.applied_view == Some(want)
+            && now - self.dib.sized_at > 0.6
+            && ctx.input(|i| i.viewport().minimized) != Some(true)
+        {
+            if let Some(cur) = win_now(ctx).filter(crate::winpos::sane) {
+                let kind = win_kind(self.job.mini, self.job.compact);
+                let old = self.dib.win.get(kind);
+                // maximized: keep the normal place underneath, flag it only
+                let new = match (cur.maximized, old) {
+                    (true, Some(o)) => crate::winpos::Geom {
+                        maximized: true,
+                        ..o
+                    },
+                    _ => cur,
+                };
+                if old != Some(new)
+                    || self.dib.win.last != kind
+                    || (self.dib.win.zoom - zoom).abs() > 0.0005
+                {
+                    self.dib.win.set(kind, new);
+                    self.dib.win.last = kind.to_owned();
+                    self.dib.win.zoom = zoom;
+                    self.dib.win_dirty = Some(now);
                 }
             }
+        }
+        if self.dib.win_dirty.is_some_and(|t| now - t > 1.0) {
+            self.dib.win_dirty = None;
+            crate::winpos::save(&self.dib.win);
         }
     }
 
@@ -456,7 +628,10 @@ impl super::MyApp {
         }
         // wait until the mini window has its size, then follow the user's resizing
         let want = (self.job.mini, self.job.pinned, self.job.compact, 0);
-        if self.dib.applied_view != Some(want) || ctx.input(|i| i.time) - self.dib.sized_at < 0.8 {
+        if self.dib.applied_view != Some(want)
+            || self.dib.placing.is_some()
+            || ctx.input(|i| i.time) - self.dib.sized_at < 0.8
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
             return;
         }
@@ -465,8 +640,8 @@ impl super::MyApp {
         let px = rect.size() * ctx.pixels_per_point();
         let native = ctx.native_pixels_per_point().unwrap_or(1.0);
         // follow the width, but never so big that the window can't hold the
-        // short layout (about 640 points tall) - whichever runs out first
-        let min_h = if self.job.compact { 180.0 } else { 640.0 };
+        // short layout (about 664 points tall) - whichever runs out first
+        let min_h = if self.job.compact { 180.0 } else { 664.0 };
         let z = (px.x / (480.0 * native))
             .min(px.y / (min_h * native))
             .clamp(0.75, 3.0);
@@ -807,16 +982,37 @@ impl super::MyApp {
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         ui.vertical(|ui| {
                             ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                                ui.label(RichText::new(val).color(CYAN).font(FontId::new(
-                                    if height > 90.0 {
-                                        58.0
-                                    } else if height < 70.0 {
-                                        36.0
-                                    } else {
-                                        44.0
-                                    },
-                                    FontFamily::Name("B612Mono-Bold".into()),
-                                )));
+                                // one line always: shrink the digits to the width
+                                // (a narrow column would wrap them otherwise)
+                                let fam = FontFamily::Name("B612Mono-Bold".into());
+                                let base: f32 = if height > 90.0 {
+                                    58.0
+                                } else if height < 70.0 {
+                                    36.0
+                                } else {
+                                    44.0
+                                };
+                                let room = ui.available_width().max(40.0);
+                                let wide = ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        val.clone(),
+                                        FontId::new(base, fam.clone()),
+                                        CYAN,
+                                    )
+                                    .size()
+                                    .x;
+                                let size = if wide > room {
+                                    (base * room / wide).floor().max(12.0)
+                                } else {
+                                    base
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(val).color(CYAN).font(FontId::new(size, fam)),
+                                    )
+                                    .extend(),
+                                );
                                 ui.label(RichText::new(unit).color(CYAN).font(FontId::new(
                                     18.0,
                                     FontFamily::Name("B612Mono-Bold".into()),
@@ -847,11 +1043,20 @@ impl super::MyApp {
         let read_only = self.is_read_only();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            // narrow column: tighter buttons so all of them fit
+            let tight = w < 62.0;
+            if tight {
+                ui.spacing_mut().button_padding.x = 3.0;
+            }
             for m in modes {
                 let sel = self.metermode == m;
-                let mut b = egui::Button::new(RichText::new(m.button_label()).size(15.0))
-                    .min_size(Vec2::new(w, 42.0))
-                    .selected(sel);
+                let mut b = egui::Button::new(RichText::new(m.button_label()).size(if tight {
+                    13.0
+                } else {
+                    15.0
+                }))
+                .min_size(Vec2::new(w, 42.0))
+                .selected(sel);
                 if sel {
                     b = b.fill(BLUE_BTN);
                 }
@@ -1951,7 +2156,12 @@ impl super::MyApp {
             {
                 self.graph_update_interval_ms = ms as u64;
             }
-            ui.add_space(12.0);
+            // (in a wrapping row available_width() is the whole row)
+            if ui.max_rect().right() - ui.cursor().left() < 210.0 {
+                ui.end_row(); // narrow: the memory choice goes on its own line
+            } else {
+                ui.add_space(12.0);
+            }
             ui.label(RichText::new("Keep in memory").small().color(DIM));
             egui::ComboBox::from_id_salt("keep_mem")
                 .selected_text(match self.job.keep_secs {
@@ -2136,6 +2346,9 @@ impl super::MyApp {
             // Give the meter task a moment to send the release commands.
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
+        if self.dib.win_dirty.take().is_some() {
+            crate::winpos::save(&self.dib.win);
+        }
         self.job.clean_exit = true;
         self.job_on_close();
         let _ = std::fs::remove_file(self.dib_marker());
@@ -2153,6 +2366,7 @@ impl super::MyApp {
         let now = ctx.input(|i| i.time);
         self.dib_init(&ctx);
         self.dib_apply_view(&ctx);
+        self.dib_win_track(&ctx, now);
         self.dib_mini_zoom(&ctx);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
             self.dib.settings_open = !self.dib.settings_open;
@@ -2920,9 +3134,15 @@ impl super::MyApp {
             });
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{} rows ({} readings)", rows.len(), ids.len()))
-                    .small()
-                    .color(DIM),
+                RichText::new(format!(
+                    "{} row{} ({} reading{})",
+                    rows.len(),
+                    if rows.len() == 1 { "" } else { "s" },
+                    ids.len(),
+                    if ids.len() == 1 { "" } else { "s" }
+                ))
+                .small()
+                .color(DIM),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for p in (0..pages).rev() {
@@ -3169,6 +3389,35 @@ fn os_work_area(center: egui::Pos2, ppp: f32) -> Option<egui::Rect> {
             egui::pos2(w.right as f32 / ppp, w.bottom as f32 / ppp),
         ))
     }
+}
+
+/// "full", "mini" (tall) or "compact": each remembers its own place.
+fn win_kind(mini: bool, compact: bool) -> &'static str {
+    match (mini, compact) {
+        (false, _) => "full",
+        (true, false) => "mini",
+        (true, true) => "compact",
+    }
+}
+
+/// Where the window is now, in screen pixels.
+fn win_now(ctx: &egui::Context) -> Option<crate::winpos::Geom> {
+    let ppp = ctx.pixels_per_point();
+    ctx.input(|i| {
+        let v = i.viewport();
+        let (o, n) = (v.outer_rect?, v.inner_rect?);
+        let px = |pt: f32| (pt * ppp).round() as i32;
+        Some(crate::winpos::Geom {
+            x: px(o.left()),
+            y: px(o.top()),
+            w: px(n.width()),
+            h: px(n.height()),
+            fw: px(o.width() - n.width()).max(0),
+            fh: px(o.height() - n.height()).max(0),
+            scale: v.native_pixels_per_point.unwrap_or(1.0),
+            maximized: v.maximized == Some(true),
+        })
+    })
 }
 
 /// Short "saved" sound for every Mark (built into the app, plays on Windows).

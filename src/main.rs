@@ -29,12 +29,48 @@ fn main() -> eframe::Result<()> {
     });
 
     let launch = rusty_meter::profile::resolve_launch();
+    // Open where the window was last (fitted to the monitors connected now).
+    // The app checks the place again on its first frame, in exact pixels.
+    rusty_meter::winpos::dpi_aware();
+    rusty_meter::winpos::init(&launch.app_id);
+    let saved = rusty_meter::winpos::load();
+    let mons = rusty_meter::winpos::monitors();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_min_inner_size([180.0, 160.0])
+        // the saved place is already fitted to its own monitor; eframe would
+        // cut the size to the main monitor's
+        .with_clamp_size_to_monitor_size(false)
+        .with_title(launch.title)
+        .with_icon(load_icon());
+    match saved
+        .get(&saved.last)
+        .filter(rusty_meter::winpos::sane)
+        .map(|g| rusty_meter::winpos::fit(&g, &mons))
+    {
+        Some(g) => {
+            // winit takes the size at the target monitor's scale and the
+            // position at the scale of the monitor a new window starts on
+            let start = mons
+                .iter()
+                .find(|m| m.primary)
+                .map(|m| m.scale)
+                .unwrap_or(g.scale);
+            // eframe multiplies both by the interface zoom it restores
+            let zoom = if saved.zoom.is_finite() {
+                saved.zoom.clamp(0.5, 4.0)
+            } else {
+                1.0
+            };
+            viewport = viewport
+                .with_inner_size([g.w as f32 / g.scale / zoom, g.h as f32 / g.scale / zoom])
+                .with_position([g.x as f32 / start / zoom, g.y as f32 / start / zoom]);
+        }
+        None => viewport = viewport.with_inner_size([1440.0, 940.0]),
+    }
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440.0, 940.0])
-            .with_min_inner_size([300.0, 220.0])
-            .with_title(launch.title)
-            .with_icon(load_icon()),
+        viewport,
+        // the app keeps its own window places (per window kind, per monitor)
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(
