@@ -384,6 +384,10 @@ pub struct MyApp {
     /// until Connect is pressed again.
     #[serde(skip)]
     user_disconnected: bool,
+    /// Unit power the big display showed last (mode, power), so the unit
+    /// switches like the meter's auto-range does.
+    #[serde(skip)]
+    lcd_exp: std::cell::Cell<Option<(MeterMode, i32)>>,
     /// Last auto-connect try (UI time, s); tries run every 2 s.
     #[serde(skip)]
     auto_connect_last: f64,
@@ -623,6 +627,7 @@ impl Default for MyApp {
             meter_lost: false,
             user_disconnected: false,
             auto_connect_last: -10.0,
+            lcd_exp: std::cell::Cell::new(None),
             reconnect_pending: false,
             cmd_backlog: VecDeque::new(),
             meas_count: 0,         // Initialize measurement counter

@@ -593,7 +593,27 @@ impl super::MyApp {
                     && self.curr_meas.is_finite()
                     && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode);
 
-                if use_meter_unit {
+                // OWON (SCPI): same unit and digits as the meter's own screen.
+                let owon =
+                    if self.connection_type == super::ConnectionType::ScpiSerial && auto_scale {
+                        let digits = if self.ratecmd.get_opt(self.curr_rate).1 == "F" {
+                            4
+                        } else {
+                            5
+                        };
+                        let held = self
+                            .lcd_exp
+                            .get()
+                            .filter(|(m, _)| *m == self.metermode)
+                            .map(|(_, e)| e);
+                        crate::helpers::owon_text(self.curr_meas, self.metermode, held, digits)
+                    } else {
+                        None
+                    };
+                if let Some((text, unit, exp)) = owon {
+                    self.lcd_exp.set(Some((self.metermode, exp)));
+                    (text, unit)
+                } else if use_meter_unit {
                     // What the meter “sends” as unit for this range.
                     let scaled =
                         crate::victor_es519xx::si_to_meter_unit(self.curr_meas, &self.curr_unit);

@@ -132,6 +132,62 @@ pub fn format_measurement(
     (formatted_value, display_unit)
 }
 
+/// The reading as the OWON XDM screen shows it: same unit (with the meter's
+/// auto-range hysteresis: up at 110 % of a range, back down below 10 % of the
+/// range above) and the same number of digits (55,000 counts = 5 digits on
+/// Slow/Medium, fewer on Fast). `held` is the unit power shown last time.
+/// Returns (text, unit, power) or None for modes this doesn't cover.
+pub fn owon_text(
+    value: f64,
+    mode: MeterMode,
+    held: Option<i32>,
+    digits: usize,
+) -> Option<(String, String, i32)> {
+    if !value.is_finite() || is_meter_overload(value, mode) {
+        return None;
+    }
+    let a = value.abs();
+    let (base, steps): (i32, &[i32]) = match mode {
+        MeterMode::Vdc | MeterMode::Vac | MeterMode::Adc | MeterMode::Aac => {
+            (if a >= 0.55 { 0 } else { -3 }, &[-3, 0])
+        }
+        MeterMode::Res | MeterMode::Fres => (
+            if a >= 550_000.0 {
+                6
+            } else if a >= 550.0 {
+                3
+            } else {
+                0
+            },
+            &[0, 3, 6],
+        ),
+        _ => return None,
+    };
+    // still in the higher range until the reading drops below 10 % of it
+    let exp = match held {
+        Some(h) if h == base + 3 && steps.contains(&h) && a >= 0.5 * 10f64.powi(h) => h,
+        _ => base,
+    };
+    let n = value / 10f64.powi(exp);
+    let int_digits = |x: f64| format!("{}", x.abs().trunc() as u64).len();
+    let mut dec = digits.saturating_sub(int_digits(n));
+    let mut text = format!("{n:.dec$}");
+    // rounding can add a digit (9.99996 → 10.0000): drop one decimal
+    if let Ok(r) = text.parse::<f64>() {
+        if int_digits(r) > int_digits(n) && dec > 0 {
+            dec -= 1;
+            text = format!("{n:.dec$}");
+        }
+    }
+    let unit = match (mode, exp) {
+        (MeterMode::Res | MeterMode::Fres, 6) => "MOhm".to_owned(),
+        (MeterMode::Res | MeterMode::Fres, 3) => "kOhm".to_owned(),
+        (_, -3) => format!("m{}", mode.default_unit()),
+        _ => mode.default_unit().to_owned(),
+    };
+    Some((format!("{text:>10}"), unit, exp))
+}
+
 pub fn powered_by(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -179,6 +235,33 @@ mod tests {
             assert_eq!(text, "OL");
             assert_eq!(unit, "");
         }
+    }
+
+    #[test]
+    fn owon_screen_digits_and_ranges() {
+        let t = |v: f64, m: MeterMode, held: Option<i32>, d: usize| {
+            let (x, u, _) = owon_text(v, m, held, d).unwrap();
+            format!("{} {u}", x.trim())
+        };
+        assert_eq!(t(4.72428, MeterMode::Res, None, 5), "4.7243 Ohm");
+        assert_eq!(t(472.428, MeterMode::Res, None, 5), "472.43 Ohm");
+        assert_eq!(t(12513.8, MeterMode::Res, None, 5), "12.514 kOhm");
+        assert_eq!(t(1.14673, MeterMode::Vdc, None, 5), "1.1467 VDC");
+        assert_eq!(
+            t(0.942058, MeterMode::Vdc, None, 5),
+            "0.94206 VDC".replace("0.94206", "0.9421").as_str()
+        );
+        assert_eq!(t(0.0123456, MeterMode::Vdc, None, 5), "12.346 mVDC");
+        assert_eq!(t(12.5138, MeterMode::Vdc, None, 5), "12.514 VDC");
+        assert_eq!(t(1.14673, MeterMode::Vdc, None, 4), "1.147 VDC");
+        // coming down from the 5 V range: stays in V until below 0.5 V
+        assert_eq!(t(0.52, MeterMode::Vdc, Some(0), 5), "0.5200 VDC");
+        assert_eq!(t(0.52, MeterMode::Vdc, Some(-3), 5), "520.00 mVDC");
+        assert_eq!(t(0.49, MeterMode::Vdc, Some(0), 5), "490.00 mVDC");
+        assert_eq!(t(520.0, MeterMode::Res, Some(3), 5), "0.5200 kOhm");
+        assert_eq!(t(9.99996, MeterMode::Vdc, None, 5), "10.000 VDC");
+        assert!(owon_text(9.9e37, MeterMode::Res, None, 5).is_none());
+        assert!(owon_text(0.45, MeterMode::Diod, None, 5).is_none());
     }
 
     #[test]

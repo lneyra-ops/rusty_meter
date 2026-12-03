@@ -60,15 +60,8 @@ impl super::MyApp {
     }
 
     fn job_row(&self, kind: &'static str, line: &str, note: &str) -> Row {
-        let (shown_v, shown_u) = crate::helpers::format_measurement(
-            self.curr_meas,
-            8,
-            1e9,
-            1e-9,
-            &self.metermode,
-            self.auto_scale_units(&self.metermode),
-            None,
-        );
+        // saved exactly as the big display shows it (= the meter's screen)
+        let (shown_v, shown_u) = self.lcd_text();
         Row {
             kind,
             mode: self.metermode.button_label().to_owned(),
