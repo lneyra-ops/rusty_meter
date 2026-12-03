@@ -317,13 +317,72 @@ pub struct Recorder {
     /// A part2 file was merged in: delete it once the main file is saved.
     part2_merged: bool,
     dirty_at: Option<std::time::Instant>,
-    worker: Option<std::thread::JoinHandle<(io::Result<()>, usize)>>,
+    worker: Option<std::thread::JoinHandle<SaveResult>>,
+    /// Files closed while their last save still runs in the background.
+    closing: Vec<(PathBuf, SaveDone)>,
     pub last_error: Option<String>,
     /// Time of the last row written (as saved in the file).
     pub last_written: Option<(chrono::NaiveDateTime, String)>,
 }
 
 pub const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What a background save did.
+struct SaveResult {
+    /// Saving the main file.
+    res: io::Result<()>,
+    /// Rows in the save.
+    n: usize,
+    /// Main file locked: rows written to `<name>_part2` instead (or why not).
+    part2: Option<io::Result<usize>>,
+}
+
+/// Save `rows` to `path`; when that fails (file open in Excel), put the rows
+/// after `saved` in `<name>_part2` so nothing is lost. Runs off the UI thread.
+fn save_rows(path: &Path, rows: &[Rec], saved: usize) -> SaveResult {
+    let res = super::store::write_file(path, rows);
+    let part2 = res.as_ref().err().map(|_| {
+        let extra = &rows[saved.min(rows.len())..];
+        super::store::write_file(&part2_path(path), extra).map(|()| extra.len())
+    });
+    SaveResult {
+        res,
+        n: rows.len(),
+        part2,
+    }
+}
+
+/// Set when the last background save of a closed file has finished.
+#[derive(Clone, Default)]
+pub struct SaveDone(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+/// Sets its flag when dropped, so a save thread that panics still sets it
+/// (nothing waits forever).
+struct SetOnDrop(SaveDone);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.set();
+    }
+}
+
+impl SaveDone {
+    fn set(&self) {
+        let (m, c) = &*self.0;
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        c.notify_all();
+    }
+    pub fn is_done(&self) -> bool {
+        *self.0 .0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn wait(&self) {
+        let (m, c) = &*self.0;
+        let mut done = m.lock().unwrap_or_else(|e| e.into_inner());
+        while !*done {
+            done = c.wait(done).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
 
 pub fn part2_path(path: &Path) -> PathBuf {
     let stem = path
@@ -342,6 +401,11 @@ impl Recorder {
     pub fn ensure(&mut self, path: &Path) -> io::Result<()> {
         if self.path.as_deref() == Some(path) {
             return Ok(());
+        }
+        // reopened right after closing: let its last save finish first
+        self.closing.retain(|(_, d)| !d.is_done());
+        if let Some((_, d)) = self.closing.iter().find(|(p, _)| p == path) {
+            d.wait();
         }
         self.close();
         let mut rows = if path.exists() {
@@ -415,7 +479,10 @@ impl Recorder {
 
     pub fn write(&mut self, path: &Path, row: &Row) -> io::Result<()> {
         self.ensure(path)?;
-        let rec = row.to_rec(Local::now().naive_local());
+        let rec = row.to_rec(unique_after(
+            Local::now().naive_local(),
+            self.rows.last().and_then(|r| r.ts),
+        ));
         self.last_written = rec.ts.map(|t| (t, rec.ts_raw.clone()));
         self.rows.push(rec);
         if self.dirty_at.is_none() {
@@ -459,15 +526,17 @@ impl Recorder {
             return;
         }
         let Some(w) = self.worker.take() else { return };
-        let (res, n) = w
-            .join()
-            .unwrap_or((Err(io::Error::other("save thread stopped")), 0));
+        let r = w.join().unwrap_or(SaveResult {
+            res: Err(io::Error::other("save thread stopped")),
+            n: 0,
+            part2: None,
+        });
         let Some(path) = self.path.clone() else {
             return;
         };
-        match res {
+        match r.res {
             Ok(()) => {
-                self.saved = n;
+                self.saved = r.n;
                 self.last_error = None;
                 if self.saved_part2 > 0 || self.part2_merged {
                     let _ = std::fs::remove_file(part2_path(&path));
@@ -476,20 +545,17 @@ impl Recorder {
                 }
             }
             Err(e) => {
-                // Main file locked (e.g. open in Excel): put the rows it is
-                // missing in <name>_part2 so nothing is lost.
-                let extra = &self.rows[self.saved.min(self.rows.len())..];
-                let p2 = part2_path(&path);
-                let name = p2
+                let name = part2_path(&path)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                match super::store::write_file(&p2, extra) {
-                    Ok(()) => {
-                        self.saved_part2 = extra.len();
+                match r.part2 {
+                    Some(Ok(n)) => {
+                        self.saved_part2 = n;
                         self.last_error = Some(format!("{e} – saving to {name} meanwhile"));
                     }
-                    Err(e2) => self.last_error = Some(format!("{e}; {e2}")),
+                    Some(Err(e2)) => self.last_error = Some(format!("{e}; {e2}")),
+                    None => self.last_error = Some(e.to_string()),
                 }
             }
         }
@@ -513,9 +579,9 @@ impl Recorder {
             return;
         }
         let rows = self.rows.clone();
-        let n = rows.len();
+        let saved = self.saved;
         self.dirty_at = None;
-        let handle = std::thread::spawn(move || (super::store::write_file(&path, &rows), n));
+        let handle = std::thread::spawn(move || save_rows(&path, &rows, saved));
         self.worker = Some(handle);
         if now {
             self.collect(true);
@@ -565,17 +631,130 @@ impl Recorder {
 
     /// Save everything now and forget the file (next write loads it again).
     pub fn close(&mut self) {
-        self.collect(true);
-        if self.path.is_some() && self.saved < self.rows.len() {
-            self.save(true);
+        self.close_background().wait();
+        // files closed a moment ago may still be saving: callers rewrite
+        // files on disk next, so every one must be final
+        for (_, d) in std::mem::take(&mut self.closing) {
+            d.wait();
         }
-        self.collect(true);
-        self.path = None;
-        self.rows.clear();
+    }
+
+    /// Forget the file at once and save what is left of it in the background
+    /// (never waits). The returned flag is set once the file is complete on
+    /// disk; opening the same file again waits for it.
+    pub fn close_background(&mut self) -> SaveDone {
+        let done = SaveDone::default();
+        let worker = self.worker.take();
+        let rows = std::mem::take(&mut self.rows);
+        let saved = self.saved;
+        let had_part2 = self.saved_part2 > 0 || self.part2_merged;
         self.saved = 0;
         self.saved_part2 = 0;
         self.part2_merged = false;
         self.dirty_at = None;
+        let Some(path) = self.path.take() else {
+            if let Some(w) = worker {
+                let _ = w.join();
+            }
+            done.set();
+            return done;
+        };
+        self.closing.retain(|(_, d)| !d.is_done());
+        self.closing.push((path.clone(), done.clone()));
+        let flag = SetOnDrop(done.clone());
+        std::thread::spawn(move || {
+            let _flag = flag;
+            let mut saved = saved;
+            let mut part2 = had_part2;
+            let mut ok = true;
+            if let Some(w) = worker
+                && let Ok(r) = w.join()
+            {
+                ok = r.res.is_ok();
+                if ok {
+                    saved = r.n;
+                } else if let Some(Ok(_)) = r.part2 {
+                    part2 = true;
+                }
+            }
+            if saved < rows.len() || !ok {
+                let r = save_rows(&path, &rows, saved);
+                ok = r.res.is_ok();
+                if !ok {
+                    log::warn!(
+                        "could not save {} on close: {:?}",
+                        path.display(),
+                        r.res.err()
+                    );
+                }
+            }
+            if ok && part2 {
+                let _ = std::fs::remove_file(part2_path(&path));
+            }
+        });
+        done
+    }
+
+    /// Save everything recorded so far in the background and keep the file
+    /// open (recording goes on). The flag is set once those rows are on disk.
+    pub fn checkpoint(&mut self) -> SaveDone {
+        let done = SaveDone::default();
+        let Some(path) = self.path.clone() else {
+            done.set();
+            return done;
+        };
+        // a save already running may not hold the newest rows: this one
+        // starts after it and replaces it
+        let prev = self.worker.take();
+        let rows = self.rows.clone();
+        let saved = self.saved;
+        self.dirty_at = None;
+        let flag = SetOnDrop(done.clone());
+        self.worker = Some(std::thread::spawn(move || {
+            let _flag = flag;
+            if let Some(p) = prev {
+                let _ = p.join();
+            }
+            save_rows(&path, &rows, saved)
+        }));
+        done
+    }
+
+    /// A file is open for recording.
+    pub fn is_open(&self) -> bool {
+        self.path.is_some()
+    }
+
+    /// A save is still running (this file, or one closed a moment ago).
+    pub fn busy(&self) -> bool {
+        self.worker.is_some() || self.saving_closed()
+    }
+
+    /// A file closed a moment ago is still being saved.
+    pub fn saving_closed(&self) -> bool {
+        self.closing.iter().any(|(_, d)| !d.is_done())
+    }
+}
+
+/// `t` in whole milliseconds, and later than `last`: the time is a row's
+/// key (rename, edit, delete), so two readings marked in the same
+/// millisecond must not share it.
+pub fn unique_after(
+    t: chrono::NaiveDateTime,
+    last: Option<chrono::NaiveDateTime>,
+) -> chrono::NaiveDateTime {
+    use chrono::Timelike;
+    let t = t
+        .with_nanosecond(t.nanosecond() / 1_000_000 * 1_000_000)
+        .unwrap_or(t);
+    match last {
+        Some(l) if t <= l => {
+            let l = l
+                .with_nanosecond(l.nanosecond() / 1_000_000 * 1_000_000)
+                .unwrap_or(l);
+            l + chrono::Duration::milliseconds(1)
+        }
+        _ => t,
     }
 }
 
@@ -964,6 +1143,80 @@ mod tests {
         assert_eq!(jobs[0].wo, "BMP-WO-007307");
         assert_eq!(jobs[0].device, "iPhone 12 Pro");
         assert_eq!((jobs[0].readings, jobs[0].marked), (3, 1));
+    }
+
+    #[test]
+    fn marks_in_the_same_millisecond_get_their_own_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-1_2026-12-03.xlsx");
+        let mut rec = Recorder::default();
+        let row = Row {
+            kind: "mark",
+            ..Default::default()
+        };
+        for _ in 0..5 {
+            rec.write(&path, &row).unwrap();
+        }
+        rec.close();
+        let rows = super::super::store::read_file(&path);
+        let mut ts: Vec<&str> = rows.iter().map(|r| r.ts_raw.as_str()).collect();
+        let n = ts.len();
+        ts.dedup();
+        assert_eq!(n, 5);
+        assert_eq!(ts.len(), 5, "every mark keeps its own time");
+    }
+
+    #[test]
+    fn reopening_waits_for_the_background_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-2_2026-12-03.xlsx");
+        let mut rec = Recorder::default();
+        let row = Row {
+            kind: "auto",
+            ..Default::default()
+        };
+        for _ in 0..2000 {
+            rec.write(&path, &row).unwrap();
+        }
+        let done = rec.close_background();
+        // opened again at once: the 2000 rows must come back, not an old file
+        rec.write(&path, &row).unwrap();
+        assert!(done.is_done());
+        rec.close();
+        assert_eq!(super::super::store::read_file(&path).len(), 2001);
+        assert!(!rec.busy());
+    }
+
+    #[test]
+    fn checkpoint_saves_without_closing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-3_2026-12-03.xlsx");
+        let mut rec = Recorder::default();
+        let row = Row {
+            kind: "auto",
+            ..Default::default()
+        };
+        for _ in 0..300 {
+            rec.write(&path, &row).unwrap();
+        }
+        rec.checkpoint().wait();
+        assert_eq!(super::super::store::read_file(&path).len(), 300);
+        assert!(rec.is_open());
+        rec.write(&path, &row).unwrap();
+        rec.close();
+        assert_eq!(super::super::store::read_file(&path).len(), 301);
+    }
+
+    #[test]
+    fn unique_after_steps_past_the_last_time() {
+        let t = chrono::NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_micro_opt(8, 0, 0, 500_400)
+            .unwrap();
+        assert_eq!(unique_after(t, None).format("%.3f").to_string(), ".500");
+        assert_eq!(unique_after(t, Some(t)).format("%.3f").to_string(), ".501");
+        let later = t + chrono::Duration::milliseconds(5);
+        assert_eq!(unique_after(later, Some(t)), later - chrono::Duration::microseconds(400));
     }
 
     #[test]

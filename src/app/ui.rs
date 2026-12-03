@@ -1257,8 +1257,10 @@ impl super::MyApp {
 
         #[cfg(not(target_arch = "wasm32"))]
         if ui.ctx().input(|i| i.viewport().close_requested()) {
-            self.app_close_requested();
+            self.app_close_requested(ui.ctx());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.app_close_tick(ui.ctx(), current_time);
 
         // Dibary layout (everything except a power supply).
         if !self.scpi_is_psu {
@@ -1276,13 +1278,6 @@ impl super::MyApp {
         egui::Panel::top("top_panel").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Menu", |ui| {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if ui.button("New window").clicked() {
-                        if let Err(err) = crate::profile::open_new_window() {
-                            self.profile_notice =
-                                Some(format!("Could not open another window: {err}"));
-                        }
-                    }
                     if ui.button("Settings").clicked() {
                         self.settings_open = true;
                     }

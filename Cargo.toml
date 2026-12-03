@@ -60,7 +60,7 @@ path = "src/bin/rusty_meter_mcp.rs"
 
 [target.'cfg(windows)'.dependencies]
 # usable screen area (taskbar / PowerToys Dock excluded) for window placement
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_UI_HiDpi"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 # for windows icon embedding

@@ -208,6 +208,59 @@ pub fn dpi_aware() {
     }
 }
 
+/// Bring the main window of process `pid` to the front (restored if it was
+/// minimized). Used when RailMeter is started while it is already open.
+pub fn focus_process(pid: Option<u32>) {
+    let Some(pid) = pid else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsIconic,
+            IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        };
+        struct Find {
+            pid: u32,
+            hwnd: HWND,
+        }
+        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+            // SAFETY: lp is the &mut Find passed below, alive for the whole call.
+            let find = unsafe { &mut *(lp as *mut Find) };
+            let mut owner = 0u32;
+            // SAFETY: plain Win32 queries on a window handle Windows gave us.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut owner);
+                if owner == find.pid
+                    && IsWindowVisible(hwnd) != 0
+                    && GetWindow(hwnd, GW_OWNER).is_null()
+                {
+                    find.hwnd = hwnd;
+                    return 0; // found: stop
+                }
+            }
+            1
+        }
+        let mut find = Find {
+            pid,
+            hwnd: std::ptr::null_mut(),
+        };
+        // SAFETY: the callback only touches `find` during this call.
+        unsafe {
+            EnumWindows(Some(each), &mut find as *mut Find as LPARAM);
+            if !find.hwnd.is_null() {
+                if IsIconic(find.hwnd) != 0 {
+                    ShowWindow(find.hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(find.hwnd);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    log::info!("RailMeter is already open (process {pid})");
+}
+
 /// The connected monitors. Empty when they can't be listed (then nothing is
 /// moved). `RAILMETER_MONITORS="l,t,r,b,scale;…"` replaces the list (tests).
 pub fn monitors() -> Vec<Mon> {

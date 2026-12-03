@@ -10,6 +10,12 @@ use tokio::runtime::Runtime;
 fn main() -> eframe::Result<()> {
     env_logger::init(); // Log to stderr (if you run with `RUST_LOG=debug`).
 
+    // One RailMeter at a time: a second start brings the open window forward.
+    if let rusty_meter::profile::Instance::Running(pid) = rusty_meter::profile::claim_instance() {
+        rusty_meter::winpos::focus_process(pid);
+        return Ok(());
+    }
+
     // tokio threading to not block ui on long threads, see:
     // https://github.com/emilk/egui/discussions/521#discussioncomment-3462382
     // https://github.com/parasyte/egui-tokio-example/blob/main/src/main.rs

@@ -131,6 +131,7 @@ pub fn relaunch(profile: &str) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.env_remove("RUSTY_METER_PROFILE");
+    cmd.env(RELAUNCH_ENV, "1");
     if !profile.trim().eq_ignore_ascii_case(DEFAULT_NAME) {
         cmd.arg("--profile").arg(profile.trim());
     }
@@ -138,12 +139,65 @@ pub fn relaunch(profile: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn open_new_window() -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.env_remove("RUSTY_METER_PROFILE");
-    cmd.spawn()?;
-    Ok(())
+/// Whether this process may run, or another RailMeter is already open.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Instance {
+    First,
+    /// Another RailMeter holds the lock; its process id when known.
+    Running(Option<u32>),
+}
+
+static INSTANCE_LOCK: Mutex<Option<File>> = Mutex::new(None);
+/// Set on a profile switch: the new process waits for the old one to close.
+const RELAUNCH_ENV: &str = "RAILMETER_RELAUNCH";
+
+/// Only one RailMeter runs at a time: hold `instance.lock` for the life of
+/// the process. A profile switch starts the new process while the old one is
+/// still closing, so that one waits a few seconds for the lock.
+pub fn claim_instance() -> Instance {
+    let Some(root) = data_root() else {
+        return Instance::First;
+    };
+    let wait = if std::env::var_os(RELAUNCH_ENV).is_some() {
+        std::time::Duration::from_secs(30)
+    } else {
+        std::time::Duration::ZERO
+    };
+    claim_instance_in(&root, wait)
+}
+
+fn claim_instance_in(root: &Path, wait: std::time::Duration) -> Instance {
+    if fs::create_dir_all(root).is_err() {
+        return Instance::First;
+    }
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("instance.lock"))
+    else {
+        return Instance::First; // never refuse to start over a file problem
+    };
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let pid = fs::read_to_string(root.join("instance.pid"))
+                    .ok()
+                    .and_then(|t| t.trim().parse().ok());
+                return Instance::Running(pid);
+            }
+            Err(std::fs::TryLockError::Error(_)) => return Instance::First,
+        }
+    }
+    let _ = fs::write(root.join("instance.pid"), std::process::id().to_string());
+    *INSTANCE_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    Instance::First
 }
 
 fn requested_name() -> Option<String> {
@@ -449,6 +503,25 @@ pub fn window_title(display: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_instance_holds_the_lock() {
+        let root = std::env::temp_dir().join(format!("rm-inst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(claim_instance_in(&root, std::time::Duration::ZERO), Instance::First);
+        // a second claim (another open handle) is refused and reads the pid
+        let second = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join("instance.lock"))
+            .unwrap();
+        assert!(second.try_lock().is_err());
+        drop(second);
+        let pid = fs::read_to_string(root.join("instance.pid")).unwrap();
+        assert_eq!(pid, std::process::id().to_string());
+        *INSTANCE_LOCK.lock().unwrap() = None; // release
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn slugs_ignore_case_and_spaces() {

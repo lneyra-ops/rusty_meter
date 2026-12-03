@@ -20,7 +20,6 @@ pub struct JobUi {
     pub undo_job: Option<(String, String)>,
     /// Last save error already shown as a message (show each one once).
     pub shown_rec_err: Option<String>,
-    pub report_error: Option<String>,
     pub recorder: Recorder,
     pub last_auto: f64,
     pub rec_since: Option<f64>,
@@ -98,6 +97,11 @@ impl super::MyApp {
         if !self.curr_meas.is_finite() || self.scpi_is_psu || !self.job_saves() {
             return false;
         }
+        // closing: no more automatic rows (a Mark is still kept, and saved
+        // before the window closes)
+        if self.dib.closing.is_some() && kind == "auto" {
+            return false;
+        }
         let row = self.job_row(kind, line, note);
         let path = self.job_csv_path();
         let ok = self.job_ui.recorder.write(&path, &row).is_ok();
@@ -149,9 +153,14 @@ impl super::MyApp {
             if self.dib.init_done {
                 self.dib_write_marker();
             }
-            self.job_ui.recorder.close();
-            // Same job, device typed or changed: keep one file by renaming today's file.
+            // Same job, device typed or changed: keep one file by renaming
+            // today's file (it must be complete on disk first).
             let new_path = self.job_csv_path();
+            if same_job && old_path != new_path {
+                self.job_ui.recorder.close();
+            } else {
+                self.job_ui.recorder.close_background();
+            }
             let mut rename_failed = false;
             if same_job && old_path != new_path && old_path.exists() && !new_path.exists() {
                 rename_failed |= std::fs::rename(&old_path, &new_path).is_err();
@@ -240,7 +249,7 @@ impl super::MyApp {
             self.job_ui.undo_job = Some((self.job.wo.clone(), self.job.device.clone()));
         }
         self.job_before_switch();
-        self.job_ui.recorder.close();
+        self.job_ui.recorder.close_background();
         self.job_set(String::new(), String::new(), now);
         self.job_toast("New job – type the work order", now);
         self.job_start_edit(false);
@@ -259,22 +268,14 @@ impl super::MyApp {
     }
 
     pub(super) fn job_save(&mut self, now: f64) {
-        self.job_ui.recorder.close();
         self.job_ui.saved = true;
-        let had_wo = !self.job.wo.is_empty();
-        match self.job_make_report(true) {
-            Some(p) => self.job_toast(format!("Saved · {}", p.display()), now),
-            None if had_wo => {
-                let err = self.job_ui.report_error.take().unwrap_or_default();
-                self.job_toast(
-                    format!("⚠ Readings saved, but the Excel report failed: {err}"),
-                    now,
-                )
-            }
-            None => {
-                let path = self.job_csv_path();
-                self.job_toast(format!("Saved · {}", path.display()), now)
-            }
+        if self.job_make_report_keep_open(true) {
+            // the file is saved and the report built in the background
+            self.job_toast("Saving report…", now);
+        } else {
+            self.job_ui.recorder.flush();
+            let path = self.job_csv_path();
+            self.job_toast(format!("Saved · {}", path.display()), now);
         }
     }
 
@@ -848,12 +849,13 @@ impl super::MyApp {
         self.job_set(wo.clone(), dev, now);
         self.job_toast(format!("Opened {wo}"), now);
     }
-    /// The app is closing.
+    /// The app is closing: save and report in the background (the window
+    /// waits for them before it closes).
     pub(super) fn job_on_close(&mut self) {
         if self.job.report_when == 0 {
             self.job_make_report(false);
         }
-        self.job_ui.recorder.close();
+        self.job_ui.recorder.close_background();
     }
     /// Before switching to another job: report for the one we leave.
     pub(super) fn job_before_switch(&mut self) {
@@ -861,51 +863,91 @@ impl super::MyApp {
             self.job_make_report(false);
         }
     }
-    /// Make the Excel report for the open job. Returns the path on success.
-    pub(super) fn job_make_report(&mut self, manual: bool) -> Option<std::path::PathBuf> {
+    /// Start the Excel report for the open job in the background: the day
+    /// file is saved first, then the report, the master log and the network
+    /// copy. `job_poll_reports` shows the result. False when there is no job.
+    pub(super) fn job_make_report(&mut self, manual: bool) -> bool {
+        self.job_report_start(manual, false)
+    }
+    /// Save button: the report, while recording goes on into the same file.
+    fn job_make_report_keep_open(&mut self, manual: bool) -> bool {
+        self.job_report_start(manual, true)
+    }
+    fn job_report_start(&mut self, manual: bool, keep_open: bool) -> bool {
         if self.job.wo.is_empty() {
-            return None;
+            return false;
         }
-        self.job_ui.recorder.close();
-        let folder = self.job.folder_path();
-        let inp = super::report::ReportInput {
-            folder: &folder,
-            wo: &self.job.wo,
-            device: &self.job.device,
-            lang: &self.job.report_lang,
-            shop: &self.job.report_shop,
+        let saved = if keep_open {
+            self.job_ui.recorder.checkpoint()
+        } else {
+            self.job_ui.recorder.close_background()
         };
-        match super::report::make_job_report(&inp) {
-            Ok(p) => {
-                let _ = super::report::make_master_log(&folder);
-                if self.job.net_copy {
-                    // A missing server can take many seconds to answer: copy in the
-                    // background and report a failure as a message.
-                    let files = [p.clone(), folder.join("RustyMeter-log.xlsx")];
-                    let net = self.job.net_folder.clone();
-                    let err_slot = self.dib.net_err.clone();
-                    self.dib.net_thread = Some(std::thread::spawn(move || {
-                        for f in files {
-                            if let Err(e) = super::report::net_copy(&f, &net) {
-                                *err_slot.lock().unwrap() =
-                                    Some(format!("⚠ Network copy failed: {e}"));
-                                break;
-                            }
+        let folder = self.job.folder_path();
+        let (wo, device) = (self.job.wo.clone(), self.job.device.clone());
+        let (lang, shop) = (self.job.report_lang.clone(), self.job.report_shop.clone());
+        let net = self.job.net_copy.then(|| self.job.net_folder.clone());
+        let err_slot = self.dib.net_err.clone();
+        let handle = std::thread::spawn(move || {
+            saved.wait();
+            let inp = super::report::ReportInput {
+                folder: &folder,
+                wo: &wo,
+                device: &device,
+                lang: &lang,
+                shop: &shop,
+            };
+            let p = super::report::make_job_report(&inp)?;
+            let _ = super::report::make_master_log(&folder);
+            // A missing server can take many seconds to answer: copy on its
+            // own thread and report a failure as a message.
+            let copy = net.map(|net| {
+                let files = [p.clone(), folder.join("RustyMeter-log.xlsx")];
+                std::thread::spawn(move || {
+                    for f in files {
+                        if let Err(e) = super::report::net_copy(&f, &net) {
+                            *err_slot.lock().unwrap() = Some(format!("⚠ Network copy failed: {e}"));
+                            break;
                         }
-                    }));
-                }
-                Some(p)
+                    }
+                })
+            });
+            Ok((p, copy))
+        });
+        self.dib.reports.push(super::dib::ReportTask { handle, manual });
+        true
+    }
+
+    /// Show the result of reports that finished in the background.
+    pub(super) fn job_poll_reports(&mut self, now: f64) {
+        let mut i = 0;
+        while i < self.dib.reports.len() {
+            if !self.dib.reports[i].handle.is_finished() {
+                i += 1;
+                continue;
             }
-            Err(err) => {
-                if manual {
-                    self.job_ui.report_error = Some(err.clone());
-                } else {
-                    self.dib.toast_pending = Some(format!("⚠ Excel report not saved: {err}"));
+            let t = self.dib.reports.remove(i);
+            match t.handle.join() {
+                Ok(Ok((p, copy))) => {
+                    self.dib.net_threads.extend(copy);
+                    if t.manual {
+                        self.job_toast(format!("Saved · {}", p.display()), now);
+                    }
                 }
-                log::warn!("report failed: {err}");
-                None
+                Ok(Err(err)) => {
+                    log::warn!("report failed: {err}");
+                    let msg = if t.manual {
+                        format!("⚠ Readings saved, but the Excel report failed: {err}")
+                    } else {
+                        format!("⚠ Excel report not saved: {err}")
+                    };
+                    self.dib.toast_pending = Some(msg);
+                }
+                Err(_) => {
+                    self.dib.toast_pending = Some("⚠ Excel report stopped unexpectedly".into())
+                }
             }
         }
+        self.dib.net_threads.retain(|h| !h.is_finished());
     }
 }
 

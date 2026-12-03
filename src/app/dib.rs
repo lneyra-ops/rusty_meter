@@ -177,9 +177,34 @@ pub struct DibUi {
     pub toast_pending: Option<String>,
     /// Error from the background network copy, shown as a message.
     pub net_err: std::sync::Arc<std::sync::Mutex<Option<String>>>,
-    /// Background network copy still running (waited for on close).
-    pub net_thread: Option<std::thread::JoinHandle<()>>,
+    /// Background network copies still running (waited for on close).
+    pub net_threads: Vec<std::thread::JoinHandle<()>>,
+    /// Excel reports being built in the background.
+    pub reports: Vec<ReportTask>,
+    /// Counts changes to `marks`: the History lists are worked out again
+    /// only when it or a filter changes, not on every frame.
+    pub marks_gen: u64,
+    pub hist_cache: Option<(HistKey, HistRows)>,
+    pub hw_cache: Option<(HwKey, HistRows)>,
+    /// The window was asked to close at this moment; it waits for saves.
+    pub closing: Option<std::time::Instant>,
     pub cal: super::cal::CalUi,
+}
+
+/// Marks shown by a History list (indexes) and its rows (diode pairs joined).
+pub type HistRows = std::sync::Arc<(Vec<usize>, Vec<history::Disp>)>;
+/// (marks version, work order, mode, all modes, search, diode table)
+pub type HistKey = (u64, String, String, bool, String, bool);
+/// (marks version, mode, job, date, search, oldest first, today)
+pub type HwKey = (u64, String, String, HwDate, String, bool, chrono::NaiveDate);
+
+/// A finished report: its file and the network copy still running.
+pub type ReportDone = Result<(std::path::PathBuf, Option<std::thread::JoinHandle<()>>), String>;
+
+/// An Excel report built in the background: its file and network copy.
+pub struct ReportTask {
+    pub handle: std::thread::JoinHandle<ReportDone>,
+    pub manual: bool,
 }
 
 impl Default for DibUi {
@@ -229,7 +254,12 @@ impl Default for DibUi {
             toast: None,
             toast_pending: None,
             net_err: Default::default(),
-            net_thread: None,
+            net_threads: Vec::new(),
+            reports: Vec::new(),
+            marks_gen: 0,
+            hist_cache: None,
+            hw_cache: None,
+            closing: None,
             cal: super::cal::CalUi::default(),
         }
     }
@@ -366,6 +396,7 @@ impl super::MyApp {
             fresh.sort_by(|a, b| b.ts_raw.cmp(&a.ts_raw));
         }
         self.dib.marks = fresh;
+        self.dib.marks_gen += 1;
         self.dib.marks_loaded = true;
     }
 
@@ -790,9 +821,12 @@ impl super::MyApp {
             None // not saved: use the time now, not an older saved row
         };
         let (ts, ts_raw) = written.unwrap_or_else(|| {
-            let t = chrono::Local::now().naive_local();
+            // later than the newest mark: two marks never share a time
+            let newest = self.dib.marks.iter().filter_map(|m| m.ts).max();
+            let t = job::unique_after(chrono::Local::now().naive_local(), newest);
             (t, t.format(history::TS_FMT).to_string())
         });
+        self.dib.marks_gen += 1;
         self.dib.marks.insert(
             0,
             Mark {
@@ -1416,6 +1450,37 @@ impl super::MyApp {
             .collect()
     }
 
+    /// The History list's rows, from the cache while nothing changed.
+    fn dib_hist_cached(&mut self, label: &str, diode_table: bool) -> HistRows {
+        let key: HistKey = (
+            self.dib.marks_gen,
+            self.job.wo.clone(),
+            label.to_owned(),
+            self.dib.hist_all,
+            self.dib.hist_search.clone(),
+            diode_table,
+        );
+        if let Some((k, rows)) = &self.dib.hist_cache
+            && *k == key
+        {
+            return rows.clone();
+        }
+        let rows = self.dib_hist_rows();
+        let drows: Vec<history::Disp> = if diode_table {
+            history::pair_diode(&self.dib.marks, &rows)
+                .into_iter()
+                .map(history::Disp::Pair)
+                .collect()
+        } else if self.dib.hist_all {
+            history::mixed_rows(&self.dib.marks, &rows)
+        } else {
+            rows.iter().map(|&i| history::Disp::One(i)).collect()
+        };
+        let out: HistRows = std::sync::Arc::new((rows, drows));
+        self.dib.hist_cache = Some((key, out.clone()));
+        out
+    }
+
     fn dib_history_panel(&mut self, ui: &mut egui::Ui, now: f64, rows_per_page: usize) {
         let label = self.dib_mode_label();
         ui.horizontal(|ui| {
@@ -1464,8 +1529,8 @@ impl super::MyApp {
             }
         });
         ui.add_space(4.0);
-        let rows = self.dib_hist_rows();
         let diode_table = label == "Diode" && !self.dib.hist_all;
+        let cached = self.dib_hist_cached(&label, diode_table);
         let avail_h = (ui.available_height() - 52.0).max(30.0 + 2.0 * 34.0);
         let header_h = 30.0;
         // fewer rows when there isn't room for readable ones (small screens, mini window)
@@ -1473,18 +1538,8 @@ impl super::MyApp {
             rows_per_page.min(((avail_h - header_h) / 36.0).floor().max(2.0) as usize);
         let row_h = (avail_h - header_h) / rows_per_page as f32;
 
-        // build display rows
         type DRow = history::Disp;
-        let drows: Vec<DRow> = if diode_table {
-            history::pair_diode(&self.dib.marks, &rows)
-                .into_iter()
-                .map(DRow::Pair)
-                .collect()
-        } else if self.dib.hist_all {
-            history::mixed_rows(&self.dib.marks, &rows)
-        } else {
-            rows.iter().map(|&i| DRow::One(i)).collect()
-        };
+        let drows = &cached.1;
         let pages = drows.len().div_ceil(rows_per_page).max(1);
         self.dib.hist_page = self.dib.hist_page.min(pages - 1);
         let start = self.dib.hist_page * rows_per_page;
@@ -2011,6 +2066,7 @@ impl super::MyApp {
 
     /// Rename the line of these marks (in memory and in their files).
     pub(super) fn dib_rename(&mut self, keys: &[(String, String)], text: &str, now: f64) {
+        self.dib.marks_gen += 1;
         let mut by_file: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
         for (ts, wo) in keys {
             let Some(m) = self
@@ -2372,26 +2428,64 @@ impl super::MyApp {
     /// Window closing (any view, including the power-supply view): finish the
     /// job, mark a clean exit, and let the meter go (SYST:LOC / *RST) so its
     /// front panel isn't left locked.
-    pub(super) fn app_close_requested(&mut self) {
-        // Release the meter first, so COM port is free right away for the
-        // next RailMeter window (it auto-connects on start).
-        if self.connection_state == super::ConnectionState::Connected {
-            self.disconnect();
-            // Give the meter task a moment to send the release commands.
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        }
-        if self.dib.win_dirty.take().is_some() {
-            crate::winpos::save(&self.dib.win);
-        }
-        self.job.clean_exit = true;
-        self.job_on_close();
-        let _ = std::fs::remove_file(self.dib_marker());
-        // Let a running network copy finish (up to 10 s) so it isn't cut off.
-        if let Some(h) = self.dib.net_thread.take() {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !h.is_finished() && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+    pub(super) fn app_close_requested(&mut self, ctx: &egui::Context) {
+        if self.dib.closing.is_none() {
+            // Release the meter first, so COM port is free right away for
+            // the next start (it auto-connects).
+            if self.connection_state == super::ConnectionState::Connected {
+                self.disconnect();
+                // Give the meter task a moment to send the release commands.
+                std::thread::sleep(std::time::Duration::from_millis(300));
             }
+            if self.dib.win_dirty.take().is_some() {
+                crate::winpos::save(&self.dib.win);
+            }
+            self.job.clean_exit = true;
+            self.job_on_close();
+            let _ = std::fs::remove_file(self.dib_marker());
+            self.dib.closing = Some(std::time::Instant::now());
+        }
+        // Saves, the report and a network copy still running: keep the window
+        // open (and responsive) until they finish; app_close_tick closes it.
+        if self.app_close_busy()
+            && (!self.app_close_overdue() || self.job_ui.recorder.busy())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dib.toast_pending = Some("Saving before closing…".into());
+        }
+    }
+
+    fn app_close_busy(&self) -> bool {
+        !self.dib.reports.is_empty()
+            || self.job_ui.recorder.busy()
+            || self.dib.net_threads.iter().any(|h| !h.is_finished())
+    }
+
+    /// Never hold the window longer than this (a network copy to a missing
+    /// server can hang).
+    fn app_close_overdue(&self) -> bool {
+        self.dib
+            .closing
+            .is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(20))
+    }
+
+    /// Every frame: once the saves started by closing are done, close.
+    pub(super) fn app_close_tick(&mut self, ctx: &egui::Context, now: f64) {
+        self.job_poll_reports(now);
+        if self.dib.closing.is_none() {
+            return;
+        }
+        // something written while waiting (a Mark) is saved too
+        if self.job_ui.recorder.is_open() {
+            self.job_ui.recorder.close_background();
+        }
+        // the readings themselves are always waited for: only a report or a
+        // network copy that hangs is given up after the time limit
+        let saving = self.job_ui.recorder.busy();
+        if !self.app_close_busy() || (self.app_close_overdue() && !saving) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -2800,14 +2894,9 @@ impl super::MyApp {
                         if ui.checkbox(&mut self.agent_control, "Allow agent control").changed() && self.agent_control {
                             self.agent_listen = true;
                         }
-                        ui.horizontal(|ui| {
-                            if ui.button("Agent…").clicked() {
-                                self.agent_open = true;
-                            }
-                            if ui.button("New window").clicked() {
-                                let _ = crate::profile::open_new_window();
-                            }
-                        });
+                        if ui.button("Agent…").clicked() {
+                            self.agent_open = true;
+                        }
                     }
                 });
             });
@@ -2836,6 +2925,35 @@ impl super::MyApp {
         if !open {
             self.dib.hw.open = false;
         }
+    }
+
+    /// The History window's rows (diode readings paired when they can
+    /// appear), from the cache while nothing changed.
+    fn hw_cached(&mut self, paired: bool) -> HistRows {
+        let hw = &self.dib.hw;
+        let key: HwKey = (
+            self.dib.marks_gen,
+            hw.mode.clone(),
+            hw.job.clone(),
+            hw.date,
+            hw.search.clone(),
+            hw.oldest_first,
+            chrono::Local::now().date_naive(),
+        );
+        if let Some((k, rows)) = &self.dib.hw_cache
+            && *k == key
+        {
+            return rows.clone();
+        }
+        let ids = self.hw_filtered();
+        let rows = if paired {
+            history::mixed_rows(&self.dib.marks, &ids)
+        } else {
+            ids.iter().map(|&i| history::Disp::One(i)).collect()
+        };
+        let out: HistRows = std::sync::Arc::new((ids, rows));
+        self.dib.hw_cache = Some((key, out.clone()));
+        out
     }
 
     pub(super) fn hw_filtered(&self) -> Vec<usize> {
@@ -2982,17 +3100,12 @@ impl super::MyApp {
             self.dib.hw.page = 0;
         }
         ui.separator();
-        let ids = self.hw_filtered();
         let mode = self.dib.hw.mode.clone();
         let diode = mode == "Diode";
         let all = mode.is_empty();
-        // rows: diode paired when diode readings can appear
         type R = history::Disp;
-        let rows: Vec<R> = if diode || all {
-            history::mixed_rows(&self.dib.marks, &ids)
-        } else {
-            ids.iter().map(|&i| R::One(i)).collect()
-        };
+        let cached = self.hw_cached(diode || all);
+        let (ids, rows) = (&cached.0, &cached.1);
         let per = 25;
         let pages = rows.len().div_ceil(per).max(1);
         self.dib.hw.page = self.dib.hw.page.min(pages - 1);
@@ -3865,6 +3978,7 @@ impl super::MyApp {
                 return;
             }
         }
+        self.dib.marks_gen += 1;
         match c {
             history::Change::Delete => {
                 self.dib.marks.remove(i);
@@ -3978,6 +4092,7 @@ impl super::MyApp {
             self.dib_toast(format!("⚠ Could not move the readings: {e}"), now);
             return;
         }
+        self.dib.marks_gen += 1;
         for m in self.dib.marks.iter_mut().filter(|m| m.unsaved) {
             m.unsaved = false;
             m.wo = wo.clone();

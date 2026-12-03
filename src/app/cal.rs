@@ -352,7 +352,7 @@ impl super::MyApp {
         });
         if let Some(id) = pick {
             if self.dib.cal.selected != Some(id) {
-                self.job_ui.recorder.close();
+                self.job_ui.recorder.close_background();
                 let c = self.cal();
                 c.selected = Some(id);
                 c.points.clear();
