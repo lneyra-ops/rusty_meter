@@ -60,7 +60,7 @@ pub fn resolve_launch() -> NativeLaunch {
             title: window_title(display),
         },
         Startup::Picker { .. } => NativeLaunch {
-            app_id: format!("RustyMeter-unsaved-{}", std::process::id()),
+            app_id: format!("{}-unsaved-{}", crate::brand::DATA_ID, std::process::id()),
             title: window_title(""),
         },
     };
@@ -175,7 +175,7 @@ fn claim_instance_in(root: &Path, wait: std::time::Duration) -> Instance {
         .write(true)
         .create(true)
         .truncate(false)
-        .open(root.join("instance.lock"))
+        .open(root.join(LOCK_FILE))
     else {
         return Instance::First; // never refuse to start over a file problem
     };
@@ -187,7 +187,7 @@ fn claim_instance_in(root: &Path, wait: std::time::Duration) -> Instance {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                let pid = fs::read_to_string(root.join("instance.pid"))
+                let pid = fs::read_to_string(root.join(PID_FILE))
                     .ok()
                     .and_then(|t| t.trim().parse().ok());
                 return Instance::Running(pid);
@@ -195,7 +195,7 @@ fn claim_instance_in(root: &Path, wait: std::time::Duration) -> Instance {
             Err(std::fs::TryLockError::Error(_)) => return Instance::First,
         }
     }
-    let _ = fs::write(root.join("instance.pid"), std::process::id().to_string());
+    let _ = fs::write(root.join(PID_FILE), std::process::id().to_string());
     *INSTANCE_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
     Instance::First
 }
@@ -242,10 +242,23 @@ fn acquire_slug(slug: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// "Already open" files. RSR Medidor uses its own names so it can run next
+/// to RailMeter on the same PC.
+const LOCK_FILE: &str = if crate::brand::SPANISH {
+    "rsrmedidor-instance.lock"
+} else {
+    "instance.lock"
+};
+const PID_FILE: &str = if crate::brand::SPANISH {
+    "rsrmedidor-instance.pid"
+} else {
+    "instance.pid"
+};
+
 /// Folder that holds one folder per profile. eframe stores a profile in
 /// `<root>/<app id>` on Linux/macOS but `<root>/<app id>/data` on Windows.
 fn data_root() -> Option<PathBuf> {
-    let dir = eframe::storage_dir("RustyMeter")?;
+    let dir = eframe::storage_dir(crate::brand::DATA_ID)?;
     let dir = if DATA_SUB.is_empty() {
         dir
     } else {
@@ -269,9 +282,9 @@ fn slug_dir(root: &Path, slug: &str) -> PathBuf {
 
 fn app_id_for_slug(slug: &str) -> String {
     if slug == DEFAULT_SLUG {
-        "RustyMeter".to_owned()
+        crate::brand::DATA_ID.to_owned()
     } else {
-        format!("RustyMeter-{slug}")
+        format!("{}-{slug}", crate::brand::DATA_ID)
     }
 }
 
@@ -323,7 +336,7 @@ fn list_profiles_in(root: &Path) -> Vec<ListedProfile> {
         }
         let folder = entry.file_name().to_string_lossy().to_ascii_lowercase();
         // Leftover settings of a closed profile-picker window: remove it.
-        if let Some(pid) = folder.strip_prefix("rustymeter-unsaved-") {
+        if let Some(pid) = folder.strip_prefix(&format!("{}-unsaved-", data_dir_base())) {
             // another picker window that is still open saves into its folder
             // every 30 s: only remove folders nobody touched for 10 minutes
             let dir = entry.path();
@@ -379,11 +392,17 @@ fn list_profiles_in(root: &Path) -> Vec<ListedProfile> {
     profiles
 }
 
+/// Folder name of the default profile: "rustymeter" (RailMeter) or "rsrmedidor".
+fn data_dir_base() -> String {
+    crate::brand::DATA_ID.to_ascii_lowercase()
+}
+
 fn slug_from_directory(dir_name: &str) -> Option<String> {
-    if dir_name == "rustymeter" {
+    let base = data_dir_base();
+    if dir_name == base {
         return Some(DEFAULT_SLUG.to_owned());
     }
-    let slug = dir_name.strip_prefix("rustymeter-")?;
+    let slug = dir_name.strip_prefix(&format!("{base}-"))?;
     if slug.is_empty() || slug.starts_with("unsaved-") {
         return None;
     }
@@ -487,8 +506,8 @@ fn agent_port_in_text(text: &str) -> Option<u16> {
 
 /// Program name shown to people (window title, footer, Settings).
 /// The data folders keep the old "RustyMeter" name so nothing is lost.
-pub const APP_NAME: &str = "RailMeter";
-pub const APP_BYLINE: &str = "by Luiggy Neyra || Dibary Belmopan";
+pub const APP_NAME: &str = crate::brand::APP_NAME;
+pub const APP_BYLINE: &str = crate::brand::APP_BYLINE;
 
 /// Window title: "RailMeter · by … — Profile" (no profile part for the default one).
 pub fn window_title(display: &str) -> String {
@@ -516,11 +535,11 @@ mod tests {
         let second = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(root.join("instance.lock"))
+            .open(root.join(LOCK_FILE))
             .unwrap();
         assert!(second.try_lock().is_err());
         drop(second);
-        let pid = fs::read_to_string(root.join("instance.pid")).unwrap();
+        let pid = fs::read_to_string(root.join(PID_FILE)).unwrap();
         assert_eq!(pid, std::process::id().to_string());
         *INSTANCE_LOCK.lock().unwrap() = None; // release
         let _ = fs::remove_dir_all(&root);

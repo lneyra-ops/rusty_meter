@@ -8,7 +8,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
 pub const SPANS: [f64; 8] = [5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0];
 const LINE_W: [f32; 3] = [1.0, 1.6, 2.6];
-const CYAN: Color32 = Color32::from_rgb(0x2e, 0xe6, 0xf0);
+const CYAN: Color32 = crate::brand::READOUT;
 
 /// A fixed scale: (low, high) in base units (V, Ω, °C).
 pub type Scale = (f64, f64);
@@ -197,16 +197,28 @@ impl GraphState {
         let narrow = ui.available_width() < 560.0;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(span_label(self.span())).monospace());
-            if ui.button("+").on_hover_text("Zoom in").clicked() && self.span_idx > 0 {
+            if ui
+                .button("+")
+                .on_hover_text(crate::brand::tr("Zoom in", "Acercar"))
+                .clicked()
+                && self.span_idx > 0
+            {
                 self.span_idx -= 1;
             }
-            if ui.button("-").on_hover_text("Zoom out").clicked() && self.span_idx + 1 < SPANS.len()
+            if ui
+                .button("-")
+                .on_hover_text(crate::brand::tr("Zoom out", "Alejar"))
+                .clicked()
+                && self.span_idx + 1 < SPANS.len()
             {
                 self.span_idx += 1;
             }
             let live = ui
-                .add(egui::Button::new("Live").selected(self.live))
-                .on_hover_text("Follow the newest reading");
+                .add(egui::Button::new(crate::brand::tr("Live", "En vivo")).selected(self.live))
+                .on_hover_text(crate::brand::tr(
+                    "Follow the newest reading",
+                    "Seguir la lectura más reciente",
+                ));
             if live.clicked() {
                 self.live = true;
                 self.measure = None;
@@ -227,14 +239,20 @@ impl GraphState {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button("PNG")
-                    .on_hover_text("Save the graph as an image")
+                    .on_hover_text(crate::brand::tr(
+                        "Save the graph as an image",
+                        "Guardar la gráfica como imagen",
+                    ))
                     .clicked()
                 {
                     self.want_png = Some(Rect::NOTHING);
                 }
                 let r = ui
                     .add(egui::Button::new("Ref").selected(self.reference.is_some()))
-                    .on_hover_text("Reference line at the current value (click again to remove)");
+                    .on_hover_text(crate::brand::tr(
+                        "Reference line at the current value (click again to remove)",
+                        "Línea de referencia en el valor actual (clic otra vez para quitarla)",
+                    ));
                 if r.clicked() {
                     self.reference = if self.reference.is_some()
                         || !current.is_finite()
@@ -246,8 +264,14 @@ impl GraphState {
                     };
                 }
                 if ui
-                    .button(["Thin", "Mid", "Thick"][self.line_w % 3])
-                    .on_hover_text("Line thickness")
+                    .button(
+                        [
+                            crate::brand::tr("Thin", "Fina"),
+                            crate::brand::tr("Mid", "Media"),
+                            crate::brand::tr("Thick", "Gruesa"),
+                        ][self.line_w % 3],
+                    )
+                    .on_hover_text(crate::brand::tr("Line thickness", "Grosor de línea"))
                     .clicked()
                 {
                     self.line_w = (self.line_w + 1) % LINE_W.len();
@@ -259,7 +283,7 @@ impl GraphState {
                         if i < sc.len() {
                             scale_label(mode, sc[i])
                         } else {
-                            "Auto (fit)".to_owned()
+                            crate::brand::tr("Auto (fit)", "Auto (ajustar)").to_owned()
                         }
                     };
                     egui::ComboBox::from_id_salt("dib_scale")
@@ -535,7 +559,10 @@ impl GraphState {
             painter.text(
                 Pos2::new(plot.left() + 8.0, plot.top() + 6.0),
                 Align2::LEFT_TOP,
-                "PAUSED VIEW · double-click or Live to follow",
+                crate::brand::tr(
+                    "PAUSED VIEW · double-click or Live to follow",
+                    "VISTA EN PAUSA · doble clic o En vivo para seguir",
+                ),
                 FontId::proportional(14.0),
                 Color32::from_rgb(0xff, 0xa9, 0x4d),
             );
@@ -560,8 +587,9 @@ impl GraphState {
             if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
                 let mn = pts.iter().cloned().fold(f64::INFINITY, f64::min);
                 let mx = pts.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                let s = format!(
+                let s = crate::trf!(
                     "Δ {}  ·  {}  ·  low {}  ·  high {}",
+                    "Δ {}  ·  {}  ·  mín {}  ·  máx {}",
                     fmt_val((last - first) * k, unit),
                     fmt_ago(b - a),
                     fmt_val(mn * k, unit),

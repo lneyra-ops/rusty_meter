@@ -16,8 +16,14 @@ pub const ACTIONS: [(&str, &str); 6] = [
     ("ohm", "Ohm"),
     ("cont", "Cont"),
     ("diode", "Diode"),
-    ("reset", "Reset graph"),
-    ("rec", "Recording on / off"),
+    (
+        "reset",
+        crate::brand::tr("Reset graph", "Reiniciar gráfica"),
+    ),
+    (
+        "rec",
+        crate::brand::tr("Recording on / off", "Grabación sí / no"),
+    ),
 ];
 
 pub fn default_keys() -> Vec<(String, String)> {
@@ -93,7 +99,11 @@ pub fn sync(
             let Ok(manager) = GlobalHotKeyManager::new() else {
                 return Some(vec![(
                     "all".into(),
-                    "hotkeys are not available on this computer".into(),
+                    crate::brand::tr(
+                        "hotkeys are not available on this computer",
+                        "los atajos no están disponibles en esta computadora",
+                    )
+                    .into(),
                 )]);
             };
             let ctx = ctx.clone();
@@ -123,11 +133,24 @@ pub fn sync(
                     continue;
                 }
                 match parse(keys) {
-                    None => problems.push((action.clone(), "not a valid key combination".into())),
+                    None => problems.push((
+                        action.clone(),
+                        crate::brand::tr(
+                            "not a valid key combination",
+                            "no es una combinación de teclas válida",
+                        )
+                        .into(),
+                    )),
                     Some(hk) => match r.manager.register(hk) {
                         Ok(()) => r.keys.push((hk.id(), action.clone(), hk)),
-                        Err(_) => problems
-                            .push((action.clone(), "already used by another program".into())),
+                        Err(_) => problems.push((
+                            action.clone(),
+                            crate::brand::tr(
+                                "already used by another program",
+                                "ya la usa otro programa",
+                            )
+                            .into(),
+                        )),
                     },
                 }
             }

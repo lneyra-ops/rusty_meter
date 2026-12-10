@@ -1193,8 +1193,9 @@ impl MyApp {
             .iter()
             .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
         if !here && !self.reconnect_pending {
-            self.connection_error = Some(format!(
+            self.connection_error = Some(crate::trf!(
                 "Waiting for the meter on {} – plug it in or switch it on",
+                "Esperando el medidor en {} – conéctalo o enciéndelo",
                 self.serial_port.trim()
             ));
         }

@@ -2,6 +2,7 @@
 #![allow(clippy::collapsible_if)]
 
 mod app;
+pub mod brand;
 pub use app::MyApp;
 pub mod agent_proto;
 mod helpers;
@@ -22,8 +23,7 @@ mod victor_es519xx;
 mod victor_fs9922;
 pub mod winpos;
 
-/// The RailMeter icon for windows (main window, Settings window).
+/// The program icon for windows (main window, Settings window).
 pub fn app_icon() -> egui::IconData {
-    eframe::icon_data::from_png_bytes(&include_bytes!("../assets/railmeter.png")[..])
-        .unwrap_or_default()
+    eframe::icon_data::from_png_bytes(brand::ICON_PNG).unwrap_or_default()
 }

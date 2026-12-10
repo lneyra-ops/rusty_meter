@@ -117,8 +117,8 @@ impl TabViewer for PlotTabViewer<'_> {
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
         match tab {
-            PlotTab::Graph => "Graph".into(),
-            PlotTab::Histogram => "Histogram".into(),
+            PlotTab::Graph => crate::brand::tr("Graph", "Gráfica").into(),
+            PlotTab::Histogram => crate::brand::tr("Histogram", "Histograma").into(),
         }
     }
 
@@ -188,7 +188,7 @@ impl super::MyApp {
         if self.metermode == MeterMode::Cont {
             let threshold_slider = ui.add(
                 egui::Slider::new(&mut self.cont_threshold, 0..=1000)
-                    .text("Threshold (Ω)")
+                    .text(crate::brand::tr("Threshold (Ω)", "Umbral (Ω)"))
                     .step_by(1.0)
                     .clamping(SliderClamping::Always),
             );
@@ -198,7 +198,7 @@ impl super::MyApp {
         } else if self.metermode == MeterMode::Diod {
             let threshold_slider = ui.add(
                 egui::Slider::new(&mut self.diod_threshold, 0.0..=3.0)
-                    .text("Threshold (V)")
+                    .text(crate::brand::tr("Threshold (V)", "Umbral (V)"))
                     .step_by(0.1)
                     .clamping(SliderClamping::Always),
             );
@@ -493,7 +493,13 @@ impl super::MyApp {
     /// Sampling rate, range, beeper and auto-scale controls.
     pub(super) fn show_meter_options(&mut self, ui: &mut egui::Ui) {
         if self.is_read_only() {
-            ui.label(egui::RichText::new("Range controlled on device").italics());
+            ui.label(
+                egui::RichText::new(crate::brand::tr(
+                    "Range controlled on device",
+                    "Rango controlado en el equipo",
+                ))
+                .italics(),
+            );
             self.show_cont_diod_threshold_sliders(ui, false);
         } else {
             let ratebox = egui::ComboBox::from_label("Sampling Rate").show_index(
@@ -512,12 +518,10 @@ impl super::MyApp {
                 }
             }
             if let Some(rangecmd) = &self.rangecmd {
-                let rangebox = egui::ComboBox::from_label("Range").show_index(
-                    ui,
-                    &mut self.curr_range,
-                    rangecmd.len(),
-                    |i| rangecmd.get_opt(i).0,
-                );
+                let rangebox = egui::ComboBox::from_label(crate::brand::tr("Range", "Rango"))
+                    .show_index(ui, &mut self.curr_range, rangecmd.len(), |i| {
+                        rangecmd.get_opt(i).0
+                    });
                 if rangebox.changed() {
                     self.meter_auto_range = self.curr_range == 0;
                     self.confstring = rangecmd.gen_scpi(rangecmd.get_opt(self.curr_range).0);
@@ -530,7 +534,10 @@ impl super::MyApp {
             // Beeper + thresholds for SCPI CONT/DIOD
             if self.metermode == MeterMode::Cont || self.metermode == MeterMode::Diod {
                 let mut beeper = self.beeper_enabled;
-                if ui.checkbox(&mut beeper, "Beeper").changed() {
+                if ui
+                    .checkbox(&mut beeper, crate::brand::tr("Beeper", "Pitido"))
+                    .changed()
+                {
                     self.beeper_enabled = beeper;
                     self.queue_scpi(
                         if beeper {
@@ -555,7 +562,10 @@ impl super::MyApp {
         if show_auto_scale {
             let mut auto_scale = self.auto_scale_units(&self.metermode);
             if ui
-                .checkbox(&mut auto_scale, "Auto-scale units")
+                .checkbox(
+                    &mut auto_scale,
+                    crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                )
                 .on_hover_text("Auto scale values and show prefixed units like mV/mΩ/kΩ")
                 .changed()
             {
@@ -695,7 +705,7 @@ impl super::MyApp {
                         self.show_profile_combo(ui);
                         ui.separator();
                     }
-                    ui.label("Connection:");
+                    ui.label(crate::brand::tr("Connection:", "Conexión:"));
                     // Can't switch type while connected: the old task would keep running.
                     let locked = self.connection_state != super::ConnectionState::Disconnected;
                     ui.add_enabled_ui(!locked, |ui| {
@@ -734,7 +744,10 @@ impl super::MyApp {
                     if !locked
                         && ui
                             .small_button("⟳")
-                            .on_hover_text("Refresh port list")
+                            .on_hover_text(crate::brand::tr(
+                                "Refresh port list",
+                                "Actualizar lista de puertos",
+                            ))
                             .clicked()
                     {
                         self.refresh_serial_ports();
@@ -744,7 +757,7 @@ impl super::MyApp {
                 match self.connection_type {
                     #[cfg(target_arch = "wasm32")]
                     super::ConnectionType::ScpiSerial => {
-                        ui.label("Serial port:");
+                        ui.label(crate::brand::tr("Serial port:", "Puerto serie:"));
                         ui.add(
                             DropDownBox::from_iter(
                                 &self.portlist,
@@ -761,7 +774,7 @@ impl super::MyApp {
                     super::ConnectionType::ScpiSerial
                     | super::ConnectionType::Victor86bcdSerial
                     | super::ConnectionType::Victor86eSerial => {
-                        ui.label("Serial port:");
+                        ui.label(crate::brand::tr("Serial port:", "Puerto serie:"));
                         ui.add(
                             DropDownBox::from_iter(
                                 &self.portlist,
@@ -776,7 +789,7 @@ impl super::MyApp {
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     super::ConnectionType::VictorHid => {
-                        ui.label("HID device:");
+                        ui.label(crate::brand::tr("HID device:", "Dispositivo HID:"));
                         let mut selected_idx = self
                             .hid_devicelist
                             .iter()
@@ -787,7 +800,10 @@ impl super::MyApp {
                                 self.hid_devicelist
                                     .get(selected_idx)
                                     .map(|(_, l)| l.as_str())
-                                    .unwrap_or("No Victor device found"),
+                                    .unwrap_or(crate::brand::tr(
+                                        "No Victor device found",
+                                        "No se encontró un equipo Victor",
+                                    )),
                             )
                             .show_ui(ui, |ui| {
                                 for (idx, (path, label)) in self.hid_devicelist.iter().enumerate() {
@@ -800,7 +816,10 @@ impl super::MyApp {
                         if let Some((path, _)) = self.hid_devicelist.get(selected_idx) {
                             self.hid_device_path = path.clone();
                         }
-                        if ui.button("Refresh").clicked() {
+                        if ui
+                            .button(crate::brand::tr("Refresh", "Actualizar"))
+                            .clicked()
+                        {
                             self.refresh_hid_devices();
                         }
                     }
@@ -808,7 +827,7 @@ impl super::MyApp {
 
                 match self.connection_state {
                     super::ConnectionState::Disconnected => {
-                        let clicked = ui.button("Connect").clicked();
+                        let clicked = ui.button(crate::brand::tr("Connect", "Conectar")).clicked();
                         if clicked {
                             self.user_disconnected = false;
                         }
@@ -839,8 +858,11 @@ impl super::MyApp {
                                         Err(e) => {
                                             self.connection_state =
                                                 super::ConnectionState::Disconnected;
-                                            self.connection_error =
-                                                Some(format!("Failed to connect: {}", e));
+                                            self.connection_error = Some(crate::trf!(
+                                                "Failed to connect: {}",
+                                                "No se pudo conectar: {}",
+                                                e
+                                            ));
                                         }
                                     }
                                 }
@@ -849,8 +871,13 @@ impl super::MyApp {
                                     if self.hid_device_path.is_empty() {
                                         self.connection_state =
                                             super::ConnectionState::Disconnected;
-                                        self.connection_error =
-                                            Some("No Victor HID device selected".to_owned());
+                                        self.connection_error = Some(
+                                            crate::brand::tr(
+                                                "No Victor HID device selected",
+                                                "Ningún equipo Victor HID elegido",
+                                            )
+                                            .to_owned(),
+                                        );
                                     } else {
                                         self.connection_state = super::ConnectionState::Connected;
                                         self.curr_meter = "Victor 86B/C/D".to_owned();
@@ -875,8 +902,11 @@ impl super::MyApp {
                                         Err(e) => {
                                             self.connection_state =
                                                 super::ConnectionState::Disconnected;
-                                            self.connection_error =
-                                                Some(format!("Failed to connect: {}", e));
+                                            self.connection_error = Some(crate::trf!(
+                                                "Failed to connect: {}",
+                                                "No se pudo conectar: {}",
+                                                e
+                                            ));
                                         }
                                     }
                                 }
@@ -897,8 +927,11 @@ impl super::MyApp {
                                         Err(e) => {
                                             self.connection_state =
                                                 super::ConnectionState::Disconnected;
-                                            self.connection_error =
-                                                Some(format!("Failed to connect: {}", e));
+                                            self.connection_error = Some(crate::trf!(
+                                                "Failed to connect: {}",
+                                                "No se pudo conectar: {}",
+                                                e
+                                            ));
                                         }
                                     }
                                 }
@@ -906,10 +939,13 @@ impl super::MyApp {
                         }
                     }
                     super::ConnectionState::Connecting => {
-                        ui.label("Connecting...");
+                        ui.label(crate::brand::tr("Connecting...", "Conectando..."));
                     }
                     super::ConnectionState::Connected => {
-                        if ui.button("Disconnect").clicked() {
+                        if ui
+                            .button(crate::brand::tr("Disconnect", "Desconectar"))
+                            .clicked()
+                        {
                             self.user_disconnected = true; // stay off until Connect
                             self.reconnect_pending = false;
                             self.disconnect();
@@ -933,18 +969,24 @@ impl super::MyApp {
                         if let Some(ref error) = self.connection_error {
                             ui.label(egui::RichText::new(error).color(egui::Color32::RED));
                         } else {
-                            ui.label("Not connected.");
+                            ui.label(crate::brand::tr("Not connected.", "Sin conexión."));
                         }
                     }
                     super::ConnectionState::Connecting => {
-                        ui.label("Attempting to connect...");
+                        ui.label(crate::brand::tr(
+                            "Attempting to connect...",
+                            "Intentando conectar...",
+                        ));
                     }
                     super::ConnectionState::Connected => {
                         if !device.is_empty() {
-                            ui.label("Connected to: ");
+                            ui.label(crate::brand::tr("Connected to: ", "Conectado a: "));
                             ui.label(&*device);
                         } else {
-                            ui.label("Connected, awaiting device ID...");
+                            ui.label(crate::brand::tr(
+                                "Connected, awaiting device ID...",
+                                "Conectado, esperando el ID del equipo...",
+                            ));
                         }
                     }
                 }
@@ -1096,7 +1138,9 @@ impl super::MyApp {
             && self.got_reading
         {
             self.reconnect_pending = false;
-            self.dib.toast_pending = Some("Meter connected again".to_owned());
+            self.dib.toast_pending = Some(
+                crate::brand::tr("Meter connected again", "Medidor conectado otra vez").to_owned(),
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.auto_connect
@@ -1172,24 +1216,35 @@ impl super::MyApp {
                 let answered = self.got_reading;
                 self.disconnect();
                 if !answered && self.auto_connect && !self.user_disconnected {
-                    self.connection_error = Some(format!(
+                    self.connection_error = Some(crate::trf!(
                         "No answer from the meter on {} – is it switched on? Still trying…",
+                        "El medidor en {} no responde – ¿está encendido? Sigo intentando…",
                         self.serial_port.trim()
                     ));
                     return_quiet = true;
                 } else if self.auto_connect && !self.user_disconnected {
                     self.reconnect_pending = true;
                     self.connection_error = Some(
-                        "Meter lost – it reconnects by itself when it's back (USB cable, power)"
+                        crate::brand::tr("Meter lost – it reconnects by itself when it's back (USB cable, power)", "Medidor perdido – se reconecta solo cuando vuelva (cable USB, corriente)")
                             .to_owned(),
                     );
                 } else {
-                    self.connection_error =
-                        Some("Meter lost – check the USB cable and power, then Connect".to_owned());
+                    self.connection_error = Some(
+                        crate::brand::tr(
+                            "Meter lost – check the USB cable and power, then Connect",
+                            "Medidor perdido – revisa el cable USB y la corriente, luego Conectar",
+                        )
+                        .to_owned(),
+                    );
                 }
                 if !return_quiet {
-                    self.dib.toast_pending =
-                        Some("⚠ Meter disconnected – readings stopped".to_owned());
+                    self.dib.toast_pending = Some(
+                        crate::brand::tr(
+                            "⚠ Meter disconnected – readings stopped",
+                            "⚠ Medidor desconectado – lecturas detenidas",
+                        )
+                        .to_owned(),
+                    );
                 }
             }
         }
@@ -1315,7 +1370,7 @@ impl super::MyApp {
         egui::Panel::top("top_panel").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("Menu", |ui| {
-                    if ui.button("Settings").clicked() {
+                    if ui.button(crate::brand::tr("Settings", "Ajustes")).clicked() {
                         self.settings_open = true;
                     }
                     if ui.button("SCPI macros").clicked() {
@@ -1481,8 +1536,11 @@ impl super::MyApp {
                         ui.vertical(|ui| {
                             if self.is_read_only() {
                                 ui.label(
-                                    egui::RichText::new("Read only — change mode on the meter")
-                                        .italics(),
+                                    egui::RichText::new(crate::brand::tr(
+                                        "Read only — change mode on the meter",
+                                        "Solo lectura — cambia el modo en el medidor",
+                                    ))
+                                    .italics(),
                                 );
                             }
                             let read_only = self.is_read_only();

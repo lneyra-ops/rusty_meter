@@ -27,11 +27,19 @@ jobs:
       - name: Test
         shell: bash
         run: cargo test --lib --locked
-      - name: Package
+      - name: Package RailMeter
         shell: bash
         run: |
           mkdir out
           cp target/release/rusty_meter.exe "out/RailMeter-${{ steps.ver.outputs.v }}.exe"
+      # RSR Medidor: Edgar's Repara Sin Rodeos edition (Spanish), same code.
+      - name: Build RSR Medidor (release)
+        shell: bash
+        run: cargo build --release --locked --features edgar
+      - name: Package RSR Medidor
+        shell: bash
+        run: |
+          cp target/release/rusty_meter.exe "out/RSR-Medidor-${{ steps.ver.outputs.v }}.exe"
           (cd out && sha256sum *.exe > SHA256.txt)
       - uses: actions/upload-artifact@v4
         with:
@@ -44,4 +52,4 @@ jobs:
           name: RailMeter build ${{ steps.ver.outputs.v }}
           prerelease: true
           files: out/*
-          body: Windows build from the dibary branch. Download RailMeter-${{ steps.ver.outputs.v }}.exe and run it. RailMeter by Luiggy Neyra || Dibary Belmopan, based on RustyMeter by Markus Krause (MIT).
+          body: Windows build from the dibary branch. Download RailMeter-${{ steps.ver.outputs.v }}.exe and run it. RSR-Medidor-${{ steps.ver.outputs.v }}.exe is the Repara Sin Rodeos edition (Spanish). RailMeter by Luiggy Neyra || Dibary Belmopan, based on RustyMeter by Markus Krause (MIT).

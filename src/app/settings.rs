@@ -6,19 +6,19 @@ impl super::MyApp {
             // Size to the content, but stay inside the main window and scroll.
             // `auto_sized` turns scrolling off, so the scroll flag comes after it.
             let max_h = (ctx.content_rect().height() - 8.0).max(160.0);
-            Window::new("Settings")
+            Window::new(crate::brand::tr("Settings", "Ajustes"))
                 .auto_sized()
                 .max_height(max_h)
                 .vscroll(true)
                 .interactable(true)
                 .show(ctx, |ui| {
                     ui.vertical(|ui| {
-                        ui.heading("Settings");
-                        ui.checkbox(&mut self.auto_connect, "Connect automatically");
-                        ui.checkbox(&mut self.lock_remote, "Lock meter in remote mode");
+                        ui.heading(crate::brand::tr("Settings", "Ajustes"));
+                        ui.checkbox(&mut self.auto_connect, crate::brand::tr("Connect automatically", "Conectar automáticamente"));
+                        ui.checkbox(&mut self.lock_remote, crate::brand::tr("Lock meter in remote mode", "Bloquear el medidor en modo remoto"));
                         ui.checkbox(
                             &mut self.rst_on_disconnect,
-                            "Send RST via SCPI on disconnect",
+                            crate::brand::tr("Send RST via SCPI on disconnect", "Enviar RST por SCPI al desconectar"),
                         );
                         ui.checkbox(
                             &mut self.parity,
@@ -33,7 +33,7 @@ impl super::MyApp {
                             *self.value_debug_shared.lock().unwrap() = value_debug;
                         }
 
-                        ui.label("Baud rate:");
+                        ui.label(crate::brand::tr("Baud rate:", "Velocidad (baudios):"));
                         ui.add(
                             TextEdit::singleline(&mut self.baud_rate.to_string())
                                 .desired_width(800.0),
@@ -49,7 +49,7 @@ impl super::MyApp {
                         );
                         // Numbers apply on Enter / when leaving the box (not on every
                         // keystroke), and stay inside safe limits.
-                        ui.label("Serial poll interval (ms):");
+                        ui.label(crate::brand::tr("Serial poll interval (ms):", "Intervalo de lectura (ms):"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut self.poll_interval_ms)
@@ -60,7 +60,7 @@ impl super::MyApp {
                         {
                             *self.poll_interval_shared.lock().unwrap() = self.poll_interval_ms;
                         }
-                        ui.label("Maximum graph memory depth:");
+                        ui.label(crate::brand::tr("Maximum graph memory depth:", "Memoria máxima de la gráfica:"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut self.mem_depth_max)
@@ -75,7 +75,7 @@ impl super::MyApp {
                                 self.values.pop_front();
                             }
                         }
-                        ui.label("Maximum histogram memory depth:");
+                        ui.label(crate::brand::tr("Maximum histogram memory depth:", "Memoria máxima del histograma:"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut self.hist_mem_depth_max)
@@ -90,7 +90,7 @@ impl super::MyApp {
                                 self.hist_values.pop_front();
                             }
                         }
-                        ui.label("Maximum histogram bins:");
+                        ui.label(crate::brand::tr("Maximum histogram bins:", "Barras máximas del histograma:"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut self.graph_config.max_bins)
@@ -102,7 +102,7 @@ impl super::MyApp {
                         {
                             self.graph_config.num_bins = self.graph_config.max_bins;
                         }
-                        ui.label("Maximum graph update interval (ms):");
+                        ui.label(crate::brand::tr("Maximum graph update interval (ms):", "Intervalo máximo de la gráfica (ms):"));
                         if ui
                             .add(
                                 egui::DragValue::new(&mut self.graph_update_interval_max)
@@ -116,7 +116,7 @@ impl super::MyApp {
                         }
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label("Graph line color (primary):");
+                                ui.label(crate::brand::tr("Graph line color (primary):", "Color de línea (principal):"));
                                 color_picker_color32(
                                     ui,
                                     &mut self.graph_line_color,
@@ -124,7 +124,7 @@ impl super::MyApp {
                                 );
                             });
                             ui.vertical(|ui| {
-                                ui.label("Graph line color (secondary):");
+                                ui.label(crate::brand::tr("Graph line color (secondary):", "Color de línea (secundario):"));
                                 color_picker_color32(
                                     ui,
                                     &mut self.graph_line_color_secondary,
@@ -132,7 +132,7 @@ impl super::MyApp {
                                 );
                             });
                             ui.vertical(|ui| {
-                                ui.label("Graph line color (tertiary):");
+                                ui.label(crate::brand::tr("Graph line color (tertiary):", "Color de línea (terciario):"));
                                 color_picker_color32(
                                     ui,
                                     &mut self.graph_line_color_tertiary,
@@ -143,7 +143,7 @@ impl super::MyApp {
                         ui.label("In PSU mode: primary = voltage, secondary = current, tertiary = power.");
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label("Histogram bar color:");
+                                ui.label(crate::brand::tr("Histogram bar color:", "Color de barras del histograma:"));
                                 color_picker_color32(
                                     ui,
                                     &mut self.hist_bar_color,
@@ -151,7 +151,7 @@ impl super::MyApp {
                                 );
                             });
                             ui.vertical(|ui| {
-                                ui.label("Measurement font color:");
+                                ui.label(crate::brand::tr("Measurement font color:", "Color de la lectura:"));
                                 color_picker_color32(
                                     ui,
                                     &mut self.measurement_font_color,
@@ -159,7 +159,7 @@ impl super::MyApp {
                                 );
                             });
                             ui.vertical(|ui| {
-                                ui.label("Box background color:");
+                                ui.label(crate::brand::tr("Box background color:", "Color de fondo del cuadro:"));
                                 color_picker_color32(
                                     ui,
                                     &mut self.box_background_color,
@@ -167,7 +167,7 @@ impl super::MyApp {
                                 );
                             });
                         });
-                        if ui.button("Close").clicked() {
+                        if ui.button(crate::brand::tr("Close", "Cerrar")).clicked() {
                             self.settings_open = false;
                         }
                     });

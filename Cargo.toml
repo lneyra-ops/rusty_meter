@@ -5,6 +5,10 @@ authors = ["Markus Krause <Krause.Markus@gmx.com>"]
 edition = "2024"
 rust-version = "1.95"  # when updating here, also update release.yml and rust-toolchain file
 
+[features]
+# RSR Medidor (Edgar · Repara Sin Rodeos edition, Spanish): cargo build --features edgar
+edgar = []
+
 [dependencies]
 egui = "0.36.2"
 eframe = { version = "0.36.2", default-features = false, features = [

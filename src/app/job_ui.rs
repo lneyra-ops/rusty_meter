@@ -182,13 +182,16 @@ impl super::MyApp {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.job_toast(
-                    format!(
-                        "⚠ Could not rename {old} (open in Excel?) – new readings go to {name}"
+                    crate::trf!(
+"⚠ Could not rename {old} (open in Excel?) – new readings go to {name}", "⚠ No se pudo renombrar {old} (¿abierto en Excel?) – las nuevas lecturas van a {name}"
                     ),
                     now,
                 );
             } else {
-                self.job_toast(format!("Now saving to {name}"), now);
+                self.job_toast(
+                    crate::trf!("Now saving to {name}", "Ahora guardando en {name}"),
+                    now,
+                );
             }
         }
     }
@@ -251,7 +254,13 @@ impl super::MyApp {
         self.job_before_switch();
         self.job_ui.recorder.close_background();
         self.job_set(String::new(), String::new(), now);
-        self.job_toast("New job – type the work order", now);
+        self.job_toast(
+            crate::brand::tr(
+                "New job – type the work order",
+                "Trabajo nuevo – escribe la orden de trabajo",
+            ),
+            now,
+        );
         self.job_start_edit(false);
     }
 
@@ -263,7 +272,13 @@ impl super::MyApp {
         used.push(self.job.wo.clone());
         let id = job::next_misc_id(today, used.iter().map(|s| s.as_str()));
         self.job_set(id.clone(), String::new(), now);
-        self.job_toast(format!("Misc job {id} – type a device or press Enter"), now);
+        self.job_toast(
+            crate::trf!(
+                "Misc job {id} – type a device or press Enter",
+                "Trabajo varios {id} – escribe un equipo o pulsa Enter"
+            ),
+            now,
+        );
         self.job_start_edit(true);
     }
 
@@ -271,11 +286,17 @@ impl super::MyApp {
         self.job_ui.saved = true;
         if self.job_make_report_keep_open(true) {
             // the file is saved and the report built in the background
-            self.job_toast("Saving report…", now);
+            self.job_toast(
+                crate::brand::tr("Saving report…", "Guardando reporte…"),
+                now,
+            );
         } else {
             self.job_ui.recorder.flush();
             let path = self.job_csv_path();
-            self.job_toast(format!("Saved · {}", path.display()), now);
+            self.job_toast(
+                crate::trf!("Saved · {}", "Guardado · {}", path.display()),
+                now,
+            );
         }
     }
 
@@ -329,6 +350,12 @@ impl super::MyApp {
         // mini: Full/Pinned/Compact sit on the title row (title shortens to fit)
         let mut right_done = false;
         ui.horizontal(|ui| {
+            // RSR Medidor: the Repara Sin Rodeos logo at the left of the full window.
+            if let (Some(logo), false) = (crate::brand::logo(), self.job.mini) {
+                ui.add(egui::Image::new(logo).fit_to_exact_size(egui::vec2(126.0, 52.0)));
+                ui.add_space(6.0);
+                ui.separator();
+            }
             ui.vertical(|ui| {
                 if self.job_ui.editing {
                     self.job_ui.edit_frames += 1;
@@ -339,7 +366,7 @@ impl super::MyApp {
                     let mut dev_focus = false;
                     let edit_area = ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Work order").small().color(DIM));
+                            ui.label(RichText::new(crate::brand::tr("Work order", "Orden de trabajo")).small().color(DIM));
                             let r = Self::job_text_box(
                                 ui,
                                 &mut self.job_ui.edit_wo,
@@ -374,7 +401,7 @@ impl super::MyApp {
                             wo_focus = r.has_focus();
                         });
                         ui.vertical(|ui| {
-                            ui.label(RichText::new("Device").small().color(DIM));
+                            ui.label(RichText::new(crate::brand::tr("Device", "Equipo")).small().color(DIM));
                             let r = Self::job_text_box(
                                 ui,
                                 &mut self.job_ui.edit_dev,
@@ -406,8 +433,8 @@ impl super::MyApp {
                             self.job_ui.edit_wo = w;
                             self.job_ui.edit_dev = d;
                             self.job_cancel_edit(now);
-                            let msg = format!(
-                                "Work order not changed: use {} + {} digits",
+                            let msg = crate::trf!(
+"Work order not changed: use {} + {} digits", "Orden no cambiada: usa {} + {} dígitos",
                                 self.job.wo_prefix, self.job.wo_digits
                             );
                             self.job_toast(msg, now);
@@ -417,16 +444,16 @@ impl super::MyApp {
                     let (title, color, size) = if self.metermode == MeterMode::Temp {
                         (self.cal_title(), Color32::from_rgb(0xff, 0xcf, 0x9a), 22.0)
                     } else if self.job.wo.is_empty() {
-                        ("Click to set a work order".to_owned(), DIM, 19.0)
+                        (crate::brand::tr("Click to set a work order", "Clic para poner una orden de trabajo").to_owned(), DIM, 19.0)
                     } else if self.job.is_misc() {
-                        ("Misc job".to_owned(), MISC_BLUE, 22.0)
+                        (crate::brand::tr("Misc job", "Trabajo varios").to_owned(), MISC_BLUE, 22.0)
                     } else {
                         (self.job.wo.clone(), YELLOW, 22.0)
                     };
                     let dev = if self.metermode == MeterMode::Temp {
                         String::new()
                     } else if self.job.device.is_empty() {
-                        "no device".to_owned()
+                        crate::brand::tr("no device", "sin equipo").to_owned()
                     } else {
                         self.job.device.clone()
                     };
@@ -486,7 +513,7 @@ impl super::MyApp {
                         let resp = ui
                             .interact(title_rect, ui.id().with("job_title"), egui::Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Click to change the work order or device");
+                            .on_hover_text(crate::brand::tr("Click to change the work order or device", "Clic para cambiar la orden o el equipo"));
                         if resp.clicked() && self.metermode != MeterMode::Temp {
                             self.job_start_edit(false);
                         }
@@ -519,9 +546,10 @@ impl super::MyApp {
                             )
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(if self.job.is_misc() {
-                                format!("{} · no work order – click to change", self.job.wo)
+                                crate::trf!(
+"{} · no work order – click to change", "{} · sin orden – clic para cambiar", self.job.wo)
                             } else {
-                                "Click to change the work order or device".to_owned()
+                                crate::brand::tr("Click to change the work order or device", "Clic para cambiar la orden o el equipo").to_owned()
                             });
                         if resp.clicked() && self.metermode != MeterMode::Temp {
                             self.job_start_edit(false);
@@ -532,7 +560,7 @@ impl super::MyApp {
                 ui.horizontal(|ui| {
                     let on = self.job.rec_on;
                     let dot = if on { RED } else { DIM };
-                    let label = if on { "REC" } else { "STOPPED" };
+                    let label = if on { "REC" } else { crate::brand::tr("STOPPED", "DETENIDO") };
                     let (dot_rect, _) =
                         ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot_rect.center(), 4.5, dot);
@@ -542,11 +570,11 @@ impl super::MyApp {
                                 .selectable(false)
                                 .sense(egui::Sense::click()),
                         )
-                        .on_hover_text("Click to stop / start recording");
+                        .on_hover_text(crate::brand::tr("Click to stop / start recording", "Clic para detener / iniciar la grabación"));
                     if r.clicked() {
                         self.job.rec_on = !on;
                         self.job_ui.rec_since = None;
-                        self.job_toast(if on { "Recording stopped" } else { "Recording" }, now);
+                        self.job_toast(if on { crate::brand::tr("Recording stopped", "Grabación detenida") } else { crate::brand::tr("Recording", "Grabando") }, now);
                     }
                     let secs = self
                         .job_ui
@@ -567,16 +595,16 @@ impl super::MyApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .add(
-                                    egui::Button::new("Save")
-                                        .fill(Color32::from_rgb(0x0b, 0x5d, 0x8a)),
+                                    egui::Button::new(crate::brand::ink(RichText::new(crate::brand::tr("Save", "Guardar")), true))
+                                        .fill(crate::brand::ACCENT),
                                 )
                                 .clicked()
                             {
                                 self.job_save(now);
                             }
                             if ui
-                                .button("Open")
-                                .on_hover_text("Open an earlier job")
+                                .button(crate::brand::tr("Open", "Abrir"))
+                                .on_hover_text(crate::brand::tr("Open an earlier job", "Abrir un trabajo anterior"))
                                 .clicked()
                             {
                                 self.job_ui.open_dialog = true;
@@ -587,13 +615,13 @@ impl super::MyApp {
                                 );
                             }
                             if ui
-                                .button("Misc")
-                                .on_hover_text("Start a misc job (no work order)")
+                                .button(crate::brand::tr("Misc", "Varios"))
+                                .on_hover_text(crate::brand::tr("Start a misc job (no work order)", "Empezar un trabajo varios (sin orden)"))
                                 .clicked()
                             {
                                 self.job_misc(now);
                             }
-                            if ui.button("New").on_hover_text("Start a new job").clicked() {
+                            if ui.button(crate::brand::tr("New", "Nuevo")).on_hover_text(crate::brand::tr("Start a new job", "Empezar un trabajo nuevo")).clicked() {
                                 self.job_new(now);
                             }
                         });
@@ -614,8 +642,8 @@ impl super::MyApp {
                     if self.job_ui.editing {
                         if self.job_ui.wo_error {
                             ui.label(
-                                RichText::new(format!(
-                                    "⚠ Work order is {} + {} digits (or just type the number)",
+                                RichText::new(crate::trf!(
+"⚠ Work order is {} + {} digits (or just type the number)", "⚠ La orden es {} + {} dígitos (o escribe solo el número)",
                                     self.job.wo_prefix, self.job.wo_digits
                                 ))
                                 .size(13.0)
@@ -623,39 +651,40 @@ impl super::MyApp {
                             );
                         } else {
                             ui.label(
-                                RichText::new("Enter = next / done · Esc = cancel")
+                                RichText::new(crate::brand::tr("Enter = next / done · Esc = cancel", "Enter = siguiente / listo · Esc = cancelar"))
                                     .size(13.0)
                                     .color(Color32::from_rgb(0x99, 0xaa, 0xbb)),
                             );
                         }
                     } else if let Some(err) = &self.job_ui.recorder.last_error {
                         ui.label(
-                            RichText::new(format!("⚠ Can't write the file: {err}"))
+                            RichText::new(crate::trf!(
+"⚠ Can't write the file: {err}", "⚠ No se puede escribir el archivo: {err}"))
                                 .size(13.0)
                                 .color(RED),
                         );
                     } else if !self.job_saves() {
                         ui.label(
-                            RichText::new("not saving – no work order or Misc job")
+                            RichText::new(crate::brand::tr("not saving – no work order or Misc job", "sin guardar – sin orden ni trabajo varios"))
                                 .size(13.0)
                                 .color(DIM),
                         );
                     } else if !self.job.rec_on {
                         ui.label(
-                            RichText::new("not recording – click STOPPED to start")
+                            RichText::new(crate::brand::tr("not recording – click STOPPED to start", "sin grabar – clic en DETENIDO para empezar"))
                                 .size(13.0)
                                 .color(DIM),
                         );
                     } else if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
-                        ui.label(RichText::new("pick a tool to start").size(13.0).color(DIM));
+                        ui.label(RichText::new(crate::brand::tr("pick a tool to start", "elige una herramienta para empezar")).size(13.0).color(DIM));
                     } else if self.job.rec_on
                         && self.connection_state != super::ConnectionState::Connected
                     {
-                        ui.label(RichText::new("waiting for the meter").size(13.0).color(DIM));
+                        ui.label(RichText::new(crate::brand::tr("waiting for the meter", "esperando el medidor")).size(13.0).color(DIM));
                     } else if self.job_ui.saved {
-                        ui.label(RichText::new("saved").size(13.0).color(GREEN));
+                        ui.label(RichText::new(crate::brand::tr("saved", "guardado")).size(13.0).color(GREEN));
                     } else {
-                        ui.label(RichText::new("recording to file").size(13.0).color(YELLOW));
+                        ui.label(RichText::new(crate::brand::tr("recording to file", "grabando en el archivo")).size(13.0).color(YELLOW));
                     }
                 });
             });
@@ -668,15 +697,15 @@ impl super::MyApp {
                     return;
                 }
                 if ui
-                    .add(egui::Button::new("Save").fill(Color32::from_rgb(0x0b, 0x5d, 0x8a)))
-                    .on_hover_text("Save this job now")
+                    .add(egui::Button::new(crate::brand::ink(RichText::new(crate::brand::tr("Save", "Guardar")), true)).fill(crate::brand::ACCENT))
+                    .on_hover_text(crate::brand::tr("Save this job now", "Guardar este trabajo ahora"))
                     .clicked()
                 {
                     self.job_save(now);
                 }
                 if ui
-                    .button("Open job")
-                    .on_hover_text("Open an earlier job to keep working on it")
+                    .button(crate::brand::tr("Open job", "Abrir trabajo"))
+                    .on_hover_text(crate::brand::tr("Open an earlier job to keep working on it", "Abrir un trabajo anterior para seguir con él"))
                     .clicked()
                 {
                     self.job_ui.open_dialog = true;
@@ -687,17 +716,17 @@ impl super::MyApp {
                     );
                 }
                 if ui
-                    .button("Misc job")
+                    .button(crate::brand::tr("Misc job", "Trabajo varios"))
                     .on_hover_text(
-                        "Start a job with no work order (bench test, own device, quick check)",
+                        crate::brand::tr("Start a job with no work order (bench test, own device, quick check)", "Empezar un trabajo sin orden (prueba de banco, equipo propio, revisión rápida)"),
                     )
                     .clicked()
                 {
                     self.job_misc(now);
                 }
                 if ui
-                    .button("New job")
-                    .on_hover_text("Finish this job and start a new one")
+                    .button(crate::brand::tr("New job", "Nuevo trabajo"))
+                    .on_hover_text(crate::brand::tr("Finish this job and start a new one", "Terminar este trabajo y empezar uno nuevo"))
                     .clicked()
                 {
                     self.job_new(now);
@@ -744,7 +773,7 @@ impl super::MyApp {
         }
         let mut open = true;
         let mut pick: Option<(String, String)> = None;
-        egui::Window::new("Open a job")
+        egui::Window::new(crate::brand::tr("Open a job", "Abrir un trabajo"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -755,18 +784,18 @@ impl super::MyApp {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.job_ui.search)
                             .hint_text(match self.job_ui.scope {
-                                SearchScope::All => "Search…",
-                                SearchScope::WorkOrder => "Work order number, e.g. 7270",
-                                SearchScope::Device => "Device, e.g. iPhone 13",
+                                SearchScope::All => crate::brand::tr("Search…", "Buscar…"),
+                                SearchScope::WorkOrder => crate::brand::tr("Work order number, e.g. 7270", "Número de orden, p. ej. 7270"),
+                                SearchScope::Device => crate::brand::tr("Device, e.g. iPhone 13", "Equipo, p. ej. iPhone 13"),
                             })
                             .desired_width(260.0),
                     );
                     if self.job_ui.search.is_empty() && !r.has_focus() {
                         r.request_focus();
                     }
-                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::All, "All");
-                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::WorkOrder, "Work order");
-                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::Device, "Device");
+                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::All, crate::brand::tr("All", "Todo"));
+                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::WorkOrder, crate::brand::tr("Work order", "Orden de trabajo"));
+                    ui.selectable_value(&mut self.job_ui.scope, SearchScope::Device, crate::brand::tr("Device", "Equipo"));
                 });
                 let list: Vec<&JobInfo> = self
                     .job_ui
@@ -776,18 +805,21 @@ impl super::MyApp {
                     .collect();
                 let total = self.job_ui.jobs.len();
                 ui.label(RichText::new(if self.job_ui.search.trim().is_empty() {
-                    format!("{total} jobs · newest first · scroll for more")
+                    crate::trf!(
+"{total} jobs · newest first · scroll for more", "{total} trabajos · más recientes primero · desliza para ver más")
                 } else {
-                    format!("{} of {total} jobs match", list.len())
+                    crate::trf!(
+"{} of {total} jobs match", "{} de {total} trabajos coinciden", list.len())
                 }).small().color(DIM));
                 ui.separator();
                 egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, true]).show(ui, |ui| {
                     if list.is_empty() {
-                        ui.label(RichText::new(if total == 0 { "No jobs yet in this folder" } else { "No jobs match" }).color(DIM));
+                        ui.label(RichText::new(if total == 0 { crate::brand::tr("No jobs yet in this folder", "Aún no hay trabajos en esta carpeta") } else { crate::brand::tr("No jobs match", "Ningún trabajo coincide") }).color(DIM));
                     }
                     for j in list {
                         let cur = j.wo == self.job.wo;
-                        let title = if job::is_misc_id(&j.wo) { format!("Misc job · {}", j.wo) } else { j.wo.clone() };
+                        let title = if job::is_misc_id(&j.wo) { crate::trf!(
+"Misc job · {}", "Trabajo varios · {}", j.wo) } else { j.wo.clone() };
                         let resp = ui
                             .horizontal(|ui| {
                                 ui.set_min_width(ui.available_width());
@@ -798,9 +830,10 @@ impl super::MyApp {
                                 ui.add(egui::Label::new(highlight(&title, wo_q, col, true)).selectable(false));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.label(RichText::new(j.last.format("%a, %b %-d · %-I:%M %p").to_string()).small().color(DIM));
-                                    ui.label(RichText::new(format!("{} readings · {} marked", j.readings, j.marked)).small().color(DIM));
+                                    ui.label(RichText::new(crate::trf!(
+"{} readings · {} marked", "{} lecturas · {} marcadas", j.readings, j.marked)).small().color(DIM));
                                     if cur {
-                                        ui.label(RichText::new("open now").small().color(Color32::from_rgb(0x7f, 0xc7, 0xff)));
+                                        ui.label(RichText::new(crate::brand::tr("open now", "abierto")).small().color(Color32::from_rgb(0x7f, 0xc7, 0xff)));
                                     }
                                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                         ui.add(egui::Label::new(highlight(&j.device, dev_q, Color32::from_gray(225), false)).selectable(false).truncate())
@@ -821,7 +854,7 @@ impl super::MyApp {
                         ui.separator();
                     }
                 });
-                ui.label(RichText::new("Opening a job switches the title and recording file to it; new readings are added to it.").small().color(DIM));
+                ui.label(RichText::new(crate::brand::tr("Opening a job switches the title and recording file to it; new readings are added to it.", "Al abrir un trabajo, el título y el archivo de grabación cambian a él; las nuevas lecturas se agregan ahí.")).small().color(DIM));
             });
         if let Some((wo, dev)) = pick {
             self.job_open(wo, dev, now);
@@ -847,7 +880,7 @@ impl super::MyApp {
         self.job_before_switch();
         self.job_ui.editing = false;
         self.job_set(wo.clone(), dev, now);
-        self.job_toast(format!("Opened {wo}"), now);
+        self.job_toast(crate::trf!("Opened {wo}", "Abierto {wo}"), now);
     }
     /// The app is closing: save and report in the background (the window
     /// waits for them before it closes).
@@ -909,7 +942,10 @@ impl super::MyApp {
                 std::thread::spawn(move || {
                     for f in files {
                         if let Err(e) = super::report::net_copy(&f, &net) {
-                            *err_slot.lock().unwrap() = Some(format!("⚠ Network copy failed: {e}"));
+                            *err_slot.lock().unwrap() = Some(crate::trf!(
+                                "⚠ Network copy failed: {e}",
+                                "⚠ Falló la copia a la red: {e}"
+                            ));
                             break;
                         }
                     }
@@ -936,20 +972,35 @@ impl super::MyApp {
                 Ok(Ok((p, copy))) => {
                     self.dib.net_threads.extend(copy);
                     if t.manual {
-                        self.job_toast(format!("Saved · {}", p.display()), now);
+                        self.job_toast(
+                            crate::trf!("Saved · {}", "Guardado · {}", p.display()),
+                            now,
+                        );
                     }
                 }
                 Ok(Err(err)) => {
                     log::warn!("report failed: {err}");
                     let msg = if t.manual {
-                        format!("⚠ Readings saved, but the Excel report failed: {err}")
+                        crate::trf!(
+                            "⚠ Readings saved, but the Excel report failed: {err}",
+                            "⚠ Lecturas guardadas, pero falló el reporte de Excel: {err}"
+                        )
                     } else {
-                        format!("⚠ Excel report not saved: {err}")
+                        crate::trf!(
+                            "⚠ Excel report not saved: {err}",
+                            "⚠ Reporte de Excel no guardado: {err}"
+                        )
                     };
                     self.dib.toast_pending = Some(msg);
                 }
                 Err(_) => {
-                    self.dib.toast_pending = Some("⚠ Excel report stopped unexpectedly".into())
+                    self.dib.toast_pending = Some(
+                        crate::brand::tr(
+                            "⚠ Excel report stopped unexpectedly",
+                            "⚠ El reporte de Excel se detuvo inesperadamente",
+                        )
+                        .into(),
+                    )
                 }
             }
         }

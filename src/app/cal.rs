@@ -283,7 +283,13 @@ impl super::MyApp {
     fn cal_save(&mut self, now: f64) {
         let f = self.job.folder_path();
         if save_tools(&f, &self.dib.cal.tools).is_err() {
-            self.dib_toast("⚠ Could not save the tools list", now);
+            self.dib_toast(
+                crate::brand::tr(
+                    "⚠ Could not save the tools list",
+                    "⚠ No se pudo guardar la lista de herramientas",
+                ),
+                now,
+            );
         }
     }
 
@@ -295,8 +301,8 @@ impl super::MyApp {
     /// Title for the header while in Temp.
     pub(super) fn cal_title(&self) -> String {
         match self.cal_tool() {
-            Some(t) => format!("Calibration · {}", t.name),
-            None => "Calibration".to_owned(),
+            Some(t) => crate::trf!("Calibration · {}", "Calibración · {}", t.name),
+            None => crate::brand::tr("Calibration", "Calibración").to_owned(),
         }
     }
 
@@ -321,12 +327,15 @@ impl super::MyApp {
         self.cal_load();
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("TOOLS")
+                RichText::new(crate::brand::tr("TOOLS", "HERRAMIENTAS"))
                     .size(10.5)
                     .color(Color32::from_gray(120)),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("+ Add tool").clicked() {
+                if ui
+                    .button(crate::brand::tr("+ Add tool", "+ Agregar herramienta"))
+                    .clicked()
+                {
                     self.dib.cal.edit = Some((Tool::default(), "300, 350, 400".into()));
                 }
             });
@@ -344,15 +353,17 @@ impl super::MyApp {
                         ui.add(egui::Label::new(RichText::new(&t.name).strong().color(Color32::from_rgb(0xff, 0xcf, 0x9a))).selectable(false).truncate());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let (txt, c) = match t.due_in(today) {
-                                None => ("never calibrated".to_owned(), DIM),
-                                Some(d) if d < 0 => (format!("overdue {} d", -d), RED),
-                                Some(0) => ("due today".to_owned(), YELLOW),
-                                Some(d) => (format!("due in {d} d"), GREEN),
+                                None => (crate::brand::tr("never calibrated", "nunca calibrada").to_owned(), DIM),
+                                Some(d) if d < 0 => (crate::trf!(
+"overdue {} d", "vencida {} d", -d), RED),
+                                Some(0) => (crate::brand::tr("due today", "vence hoy").to_owned(), YELLOW),
+                                Some(d) => (crate::trf!(
+"due in {d} d", "vence en {d} d"), GREEN),
                             };
                             ui.add(egui::Label::new(RichText::new(txt).size(11.0).color(c)).selectable(false));
                         });
                     });
-                    let sub = [t.kind.as_str(), t.model.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+                    let sub = [crate::brand::word(&t.kind), t.model.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
                     ui.add(egui::Label::new(RichText::new(sub).size(11.5).color(DIM)).selectable(false).truncate());
                 });
                 let resp = ui.interact(r.response.rect, ui.id().with(("tool", t.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -362,7 +373,7 @@ impl super::MyApp {
                 ui.add_space(4.0);
             }
             if self.dib.cal.tools.is_empty() {
-                ui.label(RichText::new("No tools yet. Press + Add tool to add your soldering or hot air station.").color(DIM));
+                ui.label(RichText::new(crate::brand::tr("No tools yet. Press + Add tool to add your soldering or hot air station.", "Aún no hay herramientas. Pulsa + Agregar herramienta para agregar tu cautín o estación de aire caliente.")).color(DIM));
             }
         });
         if let Some(id) = pick {
@@ -382,8 +393,15 @@ impl super::MyApp {
         self.cal_load();
         let Some(tool) = self.cal_tool().cloned() else {
             ui.add_space(30.0);
-            ui.label(RichText::new("Temperature calibration").size(18.0).strong());
-            ui.label(RichText::new("Add a tool on the left (soldering station, hot air, preheater…), pick it, then follow the steps here.").color(DIM));
+            ui.label(
+                RichText::new(crate::brand::tr(
+                    "Temperature calibration",
+                    "Calibración de temperatura",
+                ))
+                .size(18.0)
+                .strong(),
+            );
+            ui.label(RichText::new(crate::brand::tr("Add a tool on the left (soldering station, hot air, preheater…), pick it, then follow the steps here.", "Agrega una herramienta a la izquierda (cautín, aire caliente, precalentador…), elígela y sigue los pasos aquí.")).color(DIM));
             return;
         };
         let meas = self.curr_meas;
@@ -398,11 +416,12 @@ impl super::MyApp {
                         .color(Color32::from_rgb(0xff, 0xcf, 0x9a)),
                 );
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(crate::trf!(
                         "{} · {} · ±{} °C · probe {}",
-                        tool.kind,
+                        "{} · {} · ±{} °C · sonda {}",
+                        crate::brand::word(&tool.kind),
                         if tool.model.is_empty() {
-                            "no model"
+                            crate::brand::tr("no model", "sin modelo")
                         } else {
                             &tool.model
                         },
@@ -414,7 +433,7 @@ impl super::MyApp {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui.button("Edit").clicked() {
+                if ui.button(crate::brand::tr("Edit", "Editar")).clicked() {
                     let temps = tool
                         .temps
                         .iter()
@@ -427,13 +446,23 @@ impl super::MyApp {
         });
         ui.add_space(6.0);
         // 1. set temperature
-        ui.label(RichText::new("1 · Set the station to").small().color(DIM));
+        ui.label(
+            RichText::new(crate::brand::tr(
+                "1 · Set the station to",
+                "1 · Pon la estación en",
+            ))
+            .small()
+            .color(DIM),
+        );
         ui.horizontal_wrapped(|ui| {
             for &t in &tool.temps {
                 let on = self.dib.cal.set == Some(t);
-                let b = egui::Button::new(RichText::new(format!("{t:.0} °C")).size(15.0))
-                    .selected(on)
-                    .min_size(Vec2::new(78.0, 30.0));
+                let b = egui::Button::new(crate::brand::ink(
+                    RichText::new(format!("{t:.0} °C")).size(15.0),
+                    on,
+                ))
+                .selected(on)
+                .min_size(Vec2::new(78.0, 30.0));
                 let b = if on { b.fill(BLUE_BTN) } else { b };
                 if ui.add(b).clicked() {
                     self.cal_pick_set(t);
@@ -441,7 +470,7 @@ impl super::MyApp {
             }
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.dib.cal.other)
-                    .hint_text("other °C")
+                    .hint_text(crate::brand::tr("other °C", "otra °C"))
                     .desired_width(70.0),
             );
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -473,13 +502,13 @@ impl super::MyApp {
             };
             cell(
                 &mut cols[0],
-                "Set",
+                crate::brand::tr("Set", "Puesta"),
                 set.map(|s| format!("{s:.0} °C")).unwrap_or("—".into()),
                 Color32::WHITE,
             );
             cell(
                 &mut cols[1],
-                "Measured",
+                crate::brand::tr("Measured", "Medida"),
                 if !connected || meas.is_nan() {
                     "—".into()
                 } else if usable_temp(meas) {
@@ -491,14 +520,18 @@ impl super::MyApp {
             );
             cell(
                 &mut cols[2],
-                "Difference",
+                crate::brand::tr("Difference", "Diferencia"),
                 diff.map(|d| format!("{d:+.1} °C")).unwrap_or("—".into()),
                 diff_col,
             );
         });
         ui.add_space(8.0);
         // 3. heat-up timer
-        ui.label(RichText::new("2 · Heat up").small().color(DIM));
+        ui.label(
+            RichText::new(crate::brand::tr("2 · Heat up", "2 · Calentar"))
+                .small()
+                .color(DIM),
+        );
         if let (Some(h), true) = (self.dib.cal.heat.as_mut(), meas.is_finite()) {
             h.feed(now, meas, tool.tol);
         }
@@ -507,18 +540,27 @@ impl super::MyApp {
             if ui
                 .add_enabled(
                     set.is_some() && connected,
-                    egui::Button::new(if running {
-                        "Restart timer"
-                    } else {
-                        "Start heat-up timer"
-                    })
+                    egui::Button::new(crate::brand::ink(
+                        RichText::new(if running {
+                            crate::brand::tr("Restart timer", "Reiniciar contador")
+                        } else {
+                            crate::brand::tr(
+                                "Start heat-up timer",
+                                "Iniciar contador de calentamiento",
+                            )
+                        }),
+                        !running,
+                    ))
                     .fill(if running {
                         Color32::from_gray(45)
                     } else {
                         BLUE_BTN
                     }),
                 )
-                .on_hover_text("Press when you turn the station on or change its temperature")
+                .on_hover_text(crate::brand::tr(
+                    "Press when you turn the station on or change its temperature",
+                    "Pulsa cuando enciendas la estación o cambies su temperatura",
+                ))
                 .clicked()
             {
                 self.dib.cal.heat = Some(Heat {
@@ -542,14 +584,18 @@ impl super::MyApp {
             let fmt_s = |v: Option<f64>| v.map(|s| format!("{s:.0} s")).unwrap_or("…".into());
             ui.horizontal(|ui| {
                 for (l, v, done) in [
-                    ("Reached", fmt_s(h.reached), h.reached.is_some()),
                     (
-                        "Stable ±1 °C 10 s",
+                        crate::brand::tr("Reached", "Alcanzada"),
+                        fmt_s(h.reached),
+                        h.reached.is_some(),
+                    ),
+                    (
+                        crate::brand::tr("Stable ±1 °C 10 s", "Estable ±1 °C 10 s"),
                         fmt_s(h.stable_at),
                         h.stable_at.is_some(),
                     ),
                     (
-                        "Overshoot",
+                        crate::brand::tr("Overshoot", "Sobrepaso"),
                         h.overshoot()
                             .map(|o| format!("{o:.1} °C"))
                             .unwrap_or("…".into()),
@@ -582,16 +628,22 @@ impl super::MyApp {
             .as_ref()
             .is_some_and(|h| h.stable_at.is_some());
         ui.horizontal(|ui| {
-            let b = egui::Button::new(RichText::new("Record point").strong())
-                .fill(if stable {
-                    BLUE_BTN
-                } else {
-                    Color32::from_gray(45)
-                })
-                .min_size(Vec2::new(120.0, 28.0));
+            let b = egui::Button::new(crate::brand::ink(
+                RichText::new(crate::brand::tr("Record point", "Registrar punto")).strong(),
+                stable,
+            ))
+            .fill(if stable {
+                BLUE_BTN
+            } else {
+                Color32::from_gray(45)
+            })
+            .min_size(Vec2::new(120.0, 28.0));
             let r = ui
                 .add_enabled(stable && set.is_some(), b)
-                .on_disabled_hover_text("Waits until the reading is stable (±1 °C for 10 s)");
+                .on_disabled_hover_text(crate::brand::tr(
+                    "Waits until the reading is stable (±1 °C for 10 s)",
+                    "Espera hasta que la lectura esté estable (±1 °C por 10 s)",
+                ));
             if r.clicked() && usable_temp(meas) {
                 let h = self.dib.cal.heat.clone().unwrap_or_default();
                 let p = CalPoint {
@@ -600,13 +652,18 @@ impl super::MyApp {
                     heat_secs: h.reached,
                     overshoot: h.overshoot(),
                 };
-                let note = format!("set {:.0} °C, diff {:+.1} °C", p.set, p.diff());
+                let note = crate::trf!(
+                    "set {:.0} °C, diff {:+.1} °C",
+                    "puesta {:.0} °C, dif {:+.1} °C",
+                    p.set,
+                    p.diff()
+                );
                 self.dib.cal.points.retain(|q| q.set != p.set);
                 self.dib.cal.points.push(p);
                 self.dib.cal.points.sort_by(|a, b| a.set.total_cmp(&b.set));
                 let line = tool.name.clone();
                 self.job_write("mark", &line, &note);
-                self.dib_toast(format!("Recorded {note}"), now);
+                self.dib_toast(crate::trf!("Recorded {note}", "Registrado {note}"), now);
                 // next temperature
                 if let Some(next) = tool
                     .temps
@@ -618,21 +675,35 @@ impl super::MyApp {
             }
             if !stable {
                 ui.label(
-                    RichText::new("enabled when the reading is stable")
-                        .small()
-                        .color(DIM),
+                    RichText::new(crate::brand::tr(
+                        "enabled when the reading is stable",
+                        "se activa cuando la lectura está estable",
+                    ))
+                    .small()
+                    .color(DIM),
                 );
             }
         });
         ui.add_space(8.0);
         // 4. results
-        ui.label(RichText::new("3 · Results").small().color(DIM));
+        ui.label(
+            RichText::new(crate::brand::tr("3 · Results", "3 · Resultados"))
+                .small()
+                .color(DIM),
+        );
         let pts = self.dib.cal.points.clone();
         egui::Grid::new("cal_results")
             .striped(true)
             .spacing([16.0, 4.0])
             .show(ui, |ui| {
-                for h in ["Set", "Measured", "Diff", "Heat-up", "Overshoot", ""] {
+                for h in [
+                    crate::brand::tr("Set", "Puesta"),
+                    crate::brand::tr("Measured", "Medida"),
+                    crate::brand::tr("Diff", "Dif"),
+                    crate::brand::tr("Heat-up", "Calentamiento"),
+                    crate::brand::tr("Overshoot", "Sobrepaso"),
+                    "",
+                ] {
                     ui.label(RichText::new(h).small().strong());
                 }
                 ui.end_row();
@@ -655,24 +726,34 @@ impl super::MyApp {
                             .map(|s| format!("{s:.1} °C"))
                             .unwrap_or("—".into()),
                     );
-                    ui.label(RichText::new(if ok { "Pass" } else { "Out" }).color(if ok {
-                        GREEN
-                    } else {
-                        RED
-                    }));
+                    ui.label(
+                        RichText::new(if ok {
+                            crate::brand::tr("Pass", "Bien")
+                        } else {
+                            crate::brand::tr("Out", "Fuera")
+                        })
+                        .color(if ok { GREEN } else { RED }),
+                    );
                     ui.end_row();
                 }
             });
         if pts.is_empty() {
-            ui.label(RichText::new("No points yet").color(DIM));
+            ui.label(
+                RichText::new(crate::brand::tr("No points yet", "Aún no hay puntos")).color(DIM),
+            );
         }
         if let Some(off) = suggested_offset(&pts) {
             let all_ok = pts.iter().all(|p| p.diff().abs() <= tool.tol);
             ui.label(if all_ok && off.abs() < 1.0 {
-                RichText::new("All points within tolerance · no offset needed").color(GREEN)
+                RichText::new(crate::brand::tr(
+                    "All points within tolerance · no offset needed",
+                    "Todos los puntos dentro de la tolerancia · no hace falta ajuste",
+                ))
+                .color(GREEN)
             } else {
-                RichText::new(format!(
-                    "Suggested offset: {off:+.0} °C (enter it in the station's calibration menu)"
+                RichText::new(crate::trf!(
+                    "Suggested offset: {off:+.0} °C (enter it in the station's calibration menu)",
+                    "Ajuste sugerido: {off:+.0} °C (ponlo en el menú de calibración de la estación)"
                 ))
                 .color(YELLOW)
             });
@@ -681,7 +762,11 @@ impl super::MyApp {
             if ui
                 .add_enabled(
                     !pts.is_empty(),
-                    egui::Button::new("Save calibration").fill(BLUE_BTN),
+                    egui::Button::new(crate::brand::ink(
+                        RichText::new(crate::brand::tr("Save calibration", "Guardar calibración")),
+                        true,
+                    ))
+                    .fill(BLUE_BTN),
                 )
                 .clicked()
             {
@@ -699,9 +784,16 @@ impl super::MyApp {
                 self.dib.cal.points.clear();
                 self.dib.cal.heat = None;
                 self.cal_save(now);
-                self.dib_toast(format!("Calibration saved for {}", tool.name), now);
+                self.dib_toast(
+                    crate::trf!(
+                        "Calibration saved for {}",
+                        "Calibración guardada para {}",
+                        tool.name
+                    ),
+                    now,
+                );
             }
-            if !pts.is_empty() && ui.button("Clear").clicked() {
+            if !pts.is_empty() && ui.button(crate::brand::tr("Clear", "Borrar")).clicked() {
                 self.dib.cal.points.clear();
             }
         });
@@ -709,9 +801,13 @@ impl super::MyApp {
         // 5. history + drift
         let tool = self.cal_tool().cloned().unwrap_or(tool);
         ui.label(
-            RichText::new(format!("History · {} calibrations", tool.sessions.len()))
-                .small()
-                .color(DIM),
+            RichText::new(crate::trf!(
+                "History · {} calibrations",
+                "Historial · {} calibraciones",
+                tool.sessions.len()
+            ))
+            .small()
+            .color(DIM),
         );
         if tool.sessions.len() >= 2 {
             let (rect, _) =
@@ -759,7 +855,10 @@ impl super::MyApp {
             p.text(
                 rect.left_bottom() + Vec2::new(4.0, -2.0),
                 egui::Align2::LEFT_BOTTOM,
-                "drift (avg diff °C) · band = tolerance",
+                crate::brand::tr(
+                    "drift (avg diff °C) · band = tolerance",
+                    "deriva (dif. prom. °C) · banda = tolerancia",
+                ),
                 egui::FontId::proportional(10.0),
                 DIM,
             );
@@ -772,12 +871,17 @@ impl super::MyApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&s.date).monospace().small());
                         ui.label(
-                            RichText::new(if s.passed { "Pass" } else { "Out" })
-                                .color(if s.passed { GREEN } else { RED }),
+                            RichText::new(if s.passed {
+                                crate::brand::tr("Pass", "Bien")
+                            } else {
+                                crate::brand::tr("Out", "Fuera")
+                            })
+                            .color(if s.passed { GREEN } else { RED }),
                         );
                         ui.label(
-                            RichText::new(format!(
+                            RichText::new(crate::trf!(
                                 "avg {:+.1} °C · offset {:+.0}",
+                                "prom {:+.1} °C · ajuste {:+.0}",
                                 s.avg_diff(),
                                 s.offset
                             ))
@@ -820,30 +924,38 @@ impl super::MyApp {
         egui::Modal::new(egui::Id::new("cal_edit")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.label(
-                RichText::new(if new { "Add tool" } else { "Edit tool" })
-                    .size(18.0)
-                    .strong(),
+                RichText::new(if new {
+                    crate::brand::tr("Add tool", "Agregar herramienta")
+                } else {
+                    crate::brand::tr("Edit tool", "Editar herramienta")
+                })
+                .size(18.0)
+                .strong(),
             );
             ui.add_space(6.0);
             egui::Grid::new("cal_edit_grid")
                 .num_columns(2)
                 .spacing([12.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Name");
+                    ui.label(crate::brand::tr("Name", "Nombre"));
                     ui.add(
                         egui::TextEdit::singleline(&mut t.name)
                             .hint_text("Hakko FX-888D (bench 1)")
                             .desired_width(280.0),
                     );
                     ui.end_row();
-                    ui.label("Type");
+                    ui.label(crate::brand::tr("Type", "Tipo"));
                     let before = t.kind.clone();
                     egui::ComboBox::from_id_salt("cal_kind")
-                        .selected_text(&t.kind)
+                        .selected_text(crate::brand::word(&t.kind))
                         .width(280.0)
                         .show_ui(ui, |ui| {
                             for k in TYPES {
-                                ui.selectable_value(&mut t.kind, k.to_owned(), k);
+                                ui.selectable_value(
+                                    &mut t.kind,
+                                    k.to_owned(),
+                                    crate::brand::word(k),
+                                );
                             }
                         });
                     if t.kind != before {
@@ -856,43 +968,53 @@ impl super::MyApp {
                         t.tol = tol;
                     }
                     ui.end_row();
-                    ui.label("Model");
+                    ui.label(crate::brand::tr("Model", "Modelo"));
                     ui.add(
                         egui::TextEdit::singleline(&mut t.model)
                             .hint_text("FX-888D")
                             .desired_width(280.0),
                     );
                     ui.end_row();
-                    ui.label("Calibration temps");
+                    ui.label(crate::brand::tr(
+                        "Calibration temps",
+                        "Temperaturas de calibración",
+                    ));
                     ui.add(
                         egui::TextEdit::singleline(&mut temps)
                             .hint_text("300, 350, 400")
                             .desired_width(280.0),
                     );
                     ui.end_row();
-                    ui.label("Tolerance ± °C");
+                    ui.label(crate::brand::tr("Tolerance ± °C", "Tolerancia ± °C"));
                     ui.add(
                         egui::DragValue::new(&mut t.tol)
                             .range(0.5..=50.0)
                             .speed(0.5),
                     );
                     ui.end_row();
-                    ui.label("Recalibrate every");
+                    ui.label(crate::brand::tr("Recalibrate every", "Recalibrar cada"));
                     ui.horizontal(|ui| {
                         ui.add(egui::DragValue::new(&mut t.every_days).range(1..=365));
                         ui.label("days");
                     });
                     ui.end_row();
-                    ui.label("Probe");
+                    ui.label(crate::brand::tr("Probe", "Sonda"));
                     egui::ComboBox::from_id_salt("cal_probe")
                         .selected_text(&t.probe)
                         .show_ui(ui, |ui| {
-                            for p in ["K-type", "PT100", "Tip thermometer (FG-100)"] {
+                            for p in [
+                                "K-type",
+                                "PT100",
+                                crate::brand::tr(
+                                    "Tip thermometer (FG-100)",
+                                    "Termómetro de punta (FG-100)",
+                                ),
+                            ] {
                                 ui.selectable_value(&mut t.probe, p.to_owned(), p);
                             }
                         });
                     ui.end_row();
-                    ui.label("Notes");
+                    ui.label(crate::brand::tr("Notes", "Notas"));
                     ui.add(
                         egui::TextEdit::multiline(&mut t.notes)
                             .desired_rows(2)
@@ -907,7 +1029,11 @@ impl super::MyApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Really delete?").color(Color32::WHITE),
+                                    RichText::new(crate::brand::tr(
+                                        "Really delete?",
+                                        "¿Seguro que quieres borrar?",
+                                    ))
+                                    .color(Color32::WHITE),
                                 )
                                 .fill(Color32::from_rgb(0x8b, 0, 0)),
                             )
@@ -915,7 +1041,7 @@ impl super::MyApp {
                         {
                             delete = true;
                         }
-                    } else if ui.button("Delete").clicked() {
+                    } else if ui.button(crate::brand::tr("Delete", "Borrar")).clicked() {
                         self.dib.cal.confirm_delete = true;
                     }
                 }
@@ -923,13 +1049,19 @@ impl super::MyApp {
                     if ui
                         .add_enabled(
                             !t.name.trim().is_empty(),
-                            egui::Button::new("Save").fill(BLUE_BTN),
+                            egui::Button::new(crate::brand::ink(
+                                RichText::new(crate::brand::tr("Save", "Guardar")),
+                                true,
+                            ))
+                            .fill(BLUE_BTN),
                         )
                         .clicked()
                     {
                         save = true;
                     }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    if ui.button(crate::brand::tr("Cancel", "Cancelar")).clicked()
+                        || ui.input(|i| i.key_pressed(Key::Escape))
+                    {
                         keep = false;
                     }
                 });
@@ -946,7 +1078,7 @@ impl super::MyApp {
             }
             self.dib.cal.confirm_delete = false;
             self.cal_save(now);
-            self.dib_toast(format!("Deleted {}", t.name), now);
+            self.dib_toast(crate::trf!("Deleted {}", "Borrado {}", t.name), now);
             return;
         }
         if save {
@@ -971,7 +1103,7 @@ impl super::MyApp {
             }
             self.dib.cal.confirm_delete = false;
             self.cal_save(now);
-            self.dib_toast(format!("Saved {}", t.name), now);
+            self.dib_toast(crate::trf!("Saved {}", "Guardado {}", t.name), now);
             return;
         }
         if keep {

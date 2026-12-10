@@ -13,11 +13,11 @@ use super::job::{self, JobInfo};
 use crate::multimeter::{GenScpi, MeterMode};
 
 pub const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
-pub const BLUE_BTN: Color32 = Color32::from_rgb(0x0b, 0x5d, 0x8a);
+pub const BLUE_BTN: Color32 = crate::brand::ACCENT;
 pub const DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
 pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
 pub const GREEN: Color32 = Color32::from_rgb(0x7e, 0xe2, 0xa8);
-pub const CYAN: Color32 = Color32::from_rgb(0x2e, 0xe6, 0xf0);
+pub const CYAN: Color32 = crate::brand::READOUT;
 
 /// The modes on the buttons. Temp only in the full window.
 pub const MODES: [MeterMode; 5] = [
@@ -308,6 +308,7 @@ impl super::MyApp {
             st.spacing.button_padding = Vec2::new(10.0, 5.0);
             st.spacing.interact_size.y = 26.0;
         });
+        crate::brand::apply_visuals(ctx);
         // A marker file exists while the app runs; if it is still there at
         // start, the last run did not close normally.
         let marker = self.dib_marker();
@@ -735,9 +736,9 @@ impl super::MyApp {
 
     fn dib_diode_type(&self) -> &'static str {
         if self.job.diode_direct {
-            "Direct"
+            crate::brand::tr("Direct", "Directo")
         } else {
-            "Indirect"
+            crate::brand::tr("Indirect", "Indirecto")
         }
     }
 
@@ -814,11 +815,20 @@ impl super::MyApp {
 
     pub(super) fn dib_mark(&mut self, now: f64) {
         if now - self.dib.mode_changed_at < 2.5 {
-            self.dib_toast("Wait a moment – the meter is still switching modes", now);
+            self.dib_toast(
+                crate::brand::tr(
+                    "Wait a moment – the meter is still switching modes",
+                    "Espera un momento – el medidor aún está cambiando de modo",
+                ),
+                now,
+            );
             return;
         }
         if !self.curr_meas.is_finite() {
-            self.dib_toast("No reading to mark yet", now);
+            self.dib_toast(
+                crate::brand::tr("No reading to mark yet", "Aún no hay lectura para marcar"),
+                now,
+            );
             return;
         }
         let line = self.dib.probe_line.trim().to_owned();
@@ -864,8 +874,9 @@ impl super::MyApp {
         play_saved_sound();
         let v = self.dib.marks[0].display();
         self.dib_toast(
-            format!(
+            crate::trf!(
                 "Marked {v}{}{}",
+                "Marcado {v}{}{}",
                 if line.is_empty() {
                     String::new()
                 } else {
@@ -874,9 +885,12 @@ impl super::MyApp {
                 if saves {
                     ""
                 } else if failed {
-                    " · ⚠ could not save to the file (on screen only)"
+                    crate::brand::tr(
+                        " · ⚠ could not save to the file (on screen only)",
+                        " · ⚠ no se pudo guardar en el archivo (solo en pantalla)",
+                    )
                 } else {
-                    " · unsaved (no job)"
+                    crate::brand::tr(" · unsaved (no job)", " · sin guardar (sin trabajo)")
                 }
             ),
             now,
@@ -889,11 +903,15 @@ impl super::MyApp {
     pub(super) fn dib_header_right(&mut self, ui: &mut egui::Ui, now: f64) {
         let mini = self.job.mini;
         if ui
-            .button(if mini { "Full" } else { "Mini" })
-            .on_hover_text(if mini {
-                "Open the full window"
+            .button(if mini {
+                crate::brand::tr("Full", "Completa")
             } else {
-                "Switch to the mini window"
+                crate::brand::tr("Mini", "Mini")
+            })
+            .on_hover_text(if mini {
+                crate::brand::tr("Open the full window", "Abrir la ventana completa")
+            } else {
+                crate::brand::tr("Switch to the mini window", "Cambiar a la ventana mini")
             })
             .clicked()
         {
@@ -906,16 +924,22 @@ impl super::MyApp {
         }
         if mini {
             let pin = ui
-                .add(egui::Button::new("Pinned").selected(self.job.pinned))
-                .on_hover_text("Keep the mini window on top of other windows");
+                .add(
+                    egui::Button::new(crate::brand::tr("Pinned", "Fijada"))
+                        .selected(self.job.pinned),
+                )
+                .on_hover_text(crate::brand::tr(
+                    "Keep the mini window on top of other windows",
+                    "Mantener la ventana mini encima de las demás",
+                ));
             if pin.clicked() {
                 self.job.pinned = !self.job.pinned;
             }
             if ui
                 .button(if self.job.compact {
-                    "Expand"
+                    crate::brand::tr("Expand", "Expandir")
                 } else {
-                    "Compact"
+                    crate::brand::tr("Compact", "Compacta")
                 })
                 .clicked()
             {
@@ -946,7 +970,7 @@ impl super::MyApp {
             )
         } else {
             (
-                "Disconnected  v".to_owned(),
+                crate::brand::tr("Disconnected  v", "Desconectado  v").to_owned(),
                 Color32::from_rgb(0xff, 0xb3, 0xb3),
                 Color32::from_rgb(0x2a, 0x12, 0x12),
             )
@@ -971,7 +995,7 @@ impl super::MyApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Meter connection")
+        egui::Window::new(crate::brand::tr("Meter connection", "Conexión del medidor"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1120,11 +1144,14 @@ impl super::MyApp {
             }
             for m in modes {
                 let sel = self.metermode == m;
-                let mut b = egui::Button::new(RichText::new(m.button_label()).size(if tight {
-                    13.0
-                } else {
-                    15.0
-                }))
+                let mut b = egui::Button::new(crate::brand::ink(
+                    RichText::new(crate::brand::word(m.button_label())).size(if tight {
+                        13.0
+                    } else {
+                        15.0
+                    }),
+                    sel,
+                ))
                 .min_size(Vec2::new(w, 42.0))
                 .selected(sel);
                 if sel {
@@ -1140,18 +1167,28 @@ impl super::MyApp {
     fn dib_meter_section(&mut self, ui: &mut egui::Ui) {
         if self.is_read_only() {
             ui.label(
-                RichText::new("Read only — change the mode and range on the meter")
-                    .italics()
-                    .color(DIM),
+                RichText::new(crate::brand::tr(
+                    "Read only — change the mode and range on the meter",
+                    "Solo lectura — cambia el modo y el rango en el medidor",
+                ))
+                .italics()
+                .color(DIM),
             );
             return;
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Sampling rate").color(Color32::from_gray(200)));
+            ui.label(
+                RichText::new(crate::brand::tr("Sampling rate", "Muestreo"))
+                    .color(Color32::from_gray(200)),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for i in (0..self.ratecmd.len()).rev() {
                     let name = self.ratecmd.get_opt(i).0;
-                    let b = egui::Button::new(name).selected(self.curr_rate == i);
+                    let b = egui::Button::new(crate::brand::ink(
+                        RichText::new(crate::brand::word(name)),
+                        self.curr_rate == i,
+                    ))
+                    .selected(self.curr_rate == i);
                     let b = if self.curr_rate == i {
                         b.fill(BLUE_BTN)
                     } else {
@@ -1179,15 +1216,25 @@ impl super::MyApp {
             let mut scale_changed = false;
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if temp { "Sensor" } else { "Range" })
-                        .color(Color32::from_gray(200)),
+                    RichText::new(if temp {
+                        crate::brand::tr("Sensor", "Sensor")
+                    } else {
+                        crate::brand::tr("Range", "Rango")
+                    })
+                    .color(Color32::from_gray(200)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // Auto-scale shares the Range row (more room for History)
                     if share {
                         scale_changed = ui
-                            .checkbox(&mut auto_scale, "Auto-scale units")
-                            .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+                            .checkbox(
+                                &mut auto_scale,
+                                crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                            )
+                            .on_hover_text(crate::brand::tr(
+                                "Show mV / kΩ instead of V / Ω when it reads better",
+                                "Mostrar mV / kΩ en vez de V / Ω cuando se lee mejor",
+                            ))
                             .changed();
                     }
                     egui::ComboBox::from_id_salt("dib_range")
@@ -1220,11 +1267,19 @@ impl super::MyApp {
             let mut auto_scale = self.auto_scale_units(&self.metermode);
             let (mut b_changed, mut s_changed) = (false, false);
             ui.horizontal(|ui| {
-                b_changed = ui.checkbox(&mut beeper, "Beeper").changed();
+                b_changed = ui
+                    .checkbox(&mut beeper, crate::brand::tr("Beeper", "Pitido"))
+                    .changed();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     s_changed = ui
-                        .checkbox(&mut auto_scale, "Auto-scale units")
-                        .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+                        .checkbox(
+                            &mut auto_scale,
+                            crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                        )
+                        .on_hover_text(crate::brand::tr(
+                            "Show mV / kΩ instead of V / Ω when it reads better",
+                            "Mostrar mV / kΩ en vez de V / Ω cuando se lee mejor",
+                        ))
                         .changed();
                 });
             });
@@ -1246,7 +1301,10 @@ impl super::MyApp {
         }
         if beep_mode {
             let mut beeper = self.beeper_enabled;
-            if ui.checkbox(&mut beeper, "Beeper").changed() {
+            if ui
+                .checkbox(&mut beeper, crate::brand::tr("Beeper", "Pitido"))
+                .changed()
+            {
                 self.beeper_enabled = beeper;
                 self.queue_scpi(
                     if beeper {
@@ -1264,8 +1322,14 @@ impl super::MyApp {
         if self.rangecmd.is_none() || !share {
             let mut auto_scale = self.auto_scale_units(&self.metermode);
             if ui
-                .checkbox(&mut auto_scale, "Auto-scale units")
-                .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+                .checkbox(
+                    &mut auto_scale,
+                    crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                )
+                .on_hover_text(crate::brand::tr(
+                    "Show mV / kΩ instead of V / Ω when it reads better",
+                    "Mostrar mV / kΩ en vez de V / Ω cuando se lee mejor",
+                ))
                 .changed()
             {
                 self.set_auto_scale_units(self.metermode, auto_scale);
@@ -1301,7 +1365,7 @@ impl super::MyApp {
         let cur = if self.job.wo.is_empty() {
             String::new()
         } else {
-            format!("{} · open now", self.job.wo)
+            crate::trf!("{} · open now", "{} · abierto", self.job.wo)
         };
         let r = egui::Frame::new()
             .stroke(Stroke::new(1.0, Color32::from_gray(48)))
@@ -1312,9 +1376,14 @@ impl super::MyApp {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!(
+                            RichText::new(crate::trf!(
                                 "RECENT JOBS · {}",
-                                if open { "hide" } else { "show" }
+                                "TRABAJOS RECIENTES · {}",
+                                if open {
+                                    crate::brand::tr("hide", "ocultar")
+                                } else {
+                                    crate::brand::tr("show", "mostrar")
+                                }
                             ))
                             .size(10.5)
                             .color(Color32::from_gray(150)),
@@ -1334,9 +1403,9 @@ impl super::MyApp {
             .interact(r.response.rect, ui.id().with("recent_line"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(if open {
-                "Hide recent jobs"
+                crate::brand::tr("Hide recent jobs", "Ocultar trabajos recientes")
             } else {
-                "Show recent jobs"
+                crate::brand::tr("Show recent jobs", "Mostrar trabajos recientes")
             })
             .clicked()
         {
@@ -1369,13 +1438,13 @@ impl super::MyApp {
         if header {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("RECENT JOBS")
+                    RichText::new(crate::brand::tr("RECENT JOBS", "TRABAJOS RECIENTES"))
                         .size(10.5)
                         .color(Color32::from_gray(120)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!("last {}", list.len()))
+                        RichText::new(crate::trf!("last {}", "último {}", list.len()))
                             .size(10.5)
                             .color(Color32::from_gray(110)),
                     );
@@ -1422,9 +1491,11 @@ impl super::MyApp {
                                     if cur {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new("open now")
-                                                    .size(11.0)
-                                                    .color(Color32::from_rgb(0x7f, 0xc7, 0xff)),
+                                                RichText::new(crate::brand::tr(
+                                                    "open now", "abierto",
+                                                ))
+                                                .size(11.0)
+                                                .color(Color32::from_rgb(0x7f, 0xc7, 0xff)),
                                             )
                                             .selectable(false),
                                         );
@@ -1446,7 +1517,7 @@ impl super::MyApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(if j.device.is_empty() {
-                                            "no device"
+                                            crate::brand::tr("no device", "sin equipo")
                                         } else {
                                             &j.device
                                         })
@@ -1459,9 +1530,13 @@ impl super::MyApp {
                                     if j.readings > 0 {
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(format!("{} marked", j.marked))
-                                                    .size(10.5)
-                                                    .color(DIM),
+                                                RichText::new(crate::trf!(
+                                                    "{} marked",
+                                                    "{} marcadas",
+                                                    j.marked
+                                                ))
+                                                .size(10.5)
+                                                .color(DIM),
                                             )
                                             .selectable(false),
                                         );
@@ -1478,7 +1553,10 @@ impl super::MyApp {
                     ui.add_space(4.0);
                 }
                 if list.is_empty() {
-                    ui.label(RichText::new("No jobs yet").color(DIM));
+                    ui.label(
+                        RichText::new(crate::brand::tr("No jobs yet", "Aún no hay trabajos"))
+                            .color(DIM),
+                    );
                 }
             });
         if let Some((wo, dev)) = pick {
@@ -1534,9 +1612,9 @@ impl super::MyApp {
     fn dib_left(&mut self, ui: &mut egui::Ui, now: f64) {
         ui.add_space(8.0);
         self.dib_lcd(ui, 92.0);
-        Self::dib_section(ui, "Mode");
+        Self::dib_section(ui, crate::brand::tr("Mode", "Modo"));
         self.dib_mode_buttons(ui, true);
-        Self::dib_section(ui, "Meter");
+        Self::dib_section(ui, crate::brand::tr("Meter", "Medidor"));
         self.dib_meter_section(ui);
         ui.add_space(8.0);
         ui.separator();
@@ -1554,7 +1632,14 @@ impl super::MyApp {
         ui.horizontal(|ui| {
             let w = (ui.available_width() - if auto_beside { 132.0 } else { 70.0 }) / 2.0;
             ui.vertical(|ui| {
-                ui.label(RichText::new("Line you are probing").size(10.5).color(DIM));
+                ui.label(
+                    RichText::new(crate::brand::tr(
+                        "Line you are probing",
+                        "Línea que estás midiendo",
+                    ))
+                    .size(10.5)
+                    .color(DIM),
+                );
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.dib.probe_line)
                         .hint_text("PP_VDD_MAIN")
@@ -1565,10 +1650,14 @@ impl super::MyApp {
                 }
             });
             ui.vertical(|ui| {
-                ui.label(RichText::new("Note (optional)").size(10.5).color(DIM));
+                ui.label(
+                    RichText::new(crate::brand::tr("Note (optional)", "Nota (opcional)"))
+                        .size(10.5)
+                        .color(DIM),
+                );
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.dib.note)
-                        .hint_text("short found")
+                        .hint_text(crate::brand::tr("short found", "corto encontrado"))
                         .desired_width(w),
                 );
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1579,13 +1668,17 @@ impl super::MyApp {
                 ui.add_space(14.0);
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Mark").strong())
-                            .fill(BLUE_BTN)
-                            .min_size(Vec2::new(56.0, 26.0)),
+                        egui::Button::new(crate::brand::ink(
+                            RichText::new(crate::brand::tr("Mark", "Marcar")).strong(),
+                            true,
+                        ))
+                        .fill(BLUE_BTN)
+                        .min_size(Vec2::new(56.0, 26.0)),
                     )
-                    .on_hover_text(
+                    .on_hover_text(crate::brand::tr(
                         "Save this reading under the line (Enter in the boxes does the same)",
-                    )
+                        "Guardar esta lectura en la línea (Enter en las casillas hace lo mismo)",
+                    ))
                     .clicked()
                 {
                     do_mark = true;
@@ -1675,11 +1768,15 @@ impl super::MyApp {
     fn dib_history_panel(&mut self, ui: &mut egui::Ui, now: f64, rows_per_page: usize) {
         let label = self.dib_mode_label();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("History").strong().size(14.0));
+            ui.label(
+                RichText::new(crate::brand::tr("History", "Historial"))
+                    .strong()
+                    .size(14.0),
+            );
             let w = ui.available_width() - 118.0;
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.dib.hist_search)
-                    .hint_text("Search…")
+                    .hint_text(crate::brand::tr("Search…", "Buscar…"))
                     .desired_width(w),
             );
             if r.changed() {
@@ -1705,16 +1802,28 @@ impl super::MyApp {
                 })
                 .min_size(Vec2::new(64.0, 24.0)),
             );
-            if one.on_hover_text("Show only the mode you're on").clicked() {
+            if one
+                .on_hover_text(crate::brand::tr(
+                    "Show only the mode you're on",
+                    "Mostrar solo el modo actual",
+                ))
+                .clicked()
+            {
                 self.dib.hist_all = false;
                 self.dib.hist_page = 0;
             }
             let all = ui.add(
-                egui::Button::new("All")
+                egui::Button::new(crate::brand::tr("All", "Todo"))
                     .selected(self.dib.hist_all)
                     .min_size(Vec2::new(40.0, 24.0)),
             );
-            if all.on_hover_text("Show every mode").clicked() {
+            if all
+                .on_hover_text(crate::brand::tr(
+                    "Show every mode",
+                    "Mostrar todos los modos",
+                ))
+                .clicked()
+            {
                 self.dib.hist_all = true;
                 self.dib.hist_page = 0;
             }
@@ -1762,18 +1871,27 @@ impl super::MyApp {
                     ui.painter().text(
                         egui::pos2(hr.left() + 12.0, hr.center().y),
                         egui::Align2::LEFT_CENTER,
-                        "Line",
+                        crate::brand::tr("Line", "Línea"),
                         hfont.clone(),
                         DIM,
                     );
-                    for (rect, name, direct) in [(c1, "Indirect", false), (c2, "Direct", true)] {
+                    for (rect, name, direct) in [
+                        (c1, crate::brand::tr("Indirect", "Indirecto"), false),
+                        (c2, crate::brand::tr("Direct", "Directo"), true),
+                    ] {
                         let on = self.job.diode_direct == direct;
                         let resp = ui
                             .interact(rect, ui.id().with(("dh", name)), Sense::click())
                             .on_hover_text(if direct {
-                                "Measure direct: black probe on ground, red on the point"
+                                crate::brand::tr(
+                                    "Measure direct: black probe on ground, red on the point",
+                                    "Medición directa: punta negra a tierra, roja en el punto",
+                                )
                             } else {
-                                "Measure indirect: red probe on ground, black on the point"
+                                crate::brand::tr(
+                                    "Measure indirect: red probe on ground, black on the point",
+                                    "Medición indirecta: punta roja a tierra, negra en el punto",
+                                )
                             });
                         ui.painter().rect_filled(
                             rect,
@@ -1807,7 +1925,7 @@ impl super::MyApp {
                         ui.painter().text(
                             egui::pos2(x, hr.center().y),
                             egui::Align2::LEFT_CENTER,
-                            "Mode",
+                            crate::brand::tr("Mode", "Modo"),
                             hfont.clone(),
                             DIM,
                         );
@@ -1816,14 +1934,14 @@ impl super::MyApp {
                     ui.painter().text(
                         egui::pos2(x, hr.center().y),
                         egui::Align2::LEFT_CENTER,
-                        "Line",
+                        crate::brand::tr("Line", "Línea"),
                         hfont.clone(),
                         DIM,
                     );
                     ui.painter().text(
                         egui::pos2(hr.right() - 12.0, hr.center().y),
                         egui::Align2::RIGHT_CENTER,
-                        "Value",
+                        crate::brand::tr("Value", "Valor"),
                         hfont.clone(),
                         DIM,
                     );
@@ -1838,9 +1956,17 @@ impl super::MyApp {
                     let Some(dr) = page_rows.get(k) else {
                         if k == 0 && page_rows.is_empty() {
                             let msg = if self.dib.hist_search.trim().is_empty() {
-                                "No readings yet · press Mark to save one".to_owned()
+                                crate::brand::tr(
+                                    "No readings yet · press Mark to save one",
+                                    "Aún no hay lecturas · pulsa Marcar para guardar una",
+                                )
+                                .to_owned()
                             } else {
-                                format!("No readings match “{}”", self.dib.hist_search.trim())
+                                crate::trf!(
+                                    "No readings match “{}”",
+                                    "Ninguna lectura coincide con “{}”",
+                                    self.dib.hist_search.trim()
+                                )
                             };
                             ui.painter().text(
                                 rr.center(),
@@ -1877,7 +2003,7 @@ impl super::MyApp {
                         ui.painter().rect_filled(pr, 3.0, pbg);
                         let tag = match dr {
                             DRow::Pair(p) if p.ind.is_some() && p.dir.is_some() => {
-                                "DIODE".to_owned()
+                                crate::brand::tr("DIODE", "DIODO").to_owned()
                             }
                             DRow::Pair(p) if p.dir.is_some() => "D·DIR".to_owned(),
                             DRow::Pair(_) => "D·IND".to_owned(),
@@ -1912,7 +2038,7 @@ impl super::MyApp {
                         let (_, text, first_frame) = self.dib.rename.as_mut().unwrap();
                         let r = child.add(
                             egui::TextEdit::singleline(text)
-                                .hint_text("line name…")
+                                .hint_text(crate::brand::tr("line name…", "nombre de línea…"))
                                 .desired_width(name_rect.width() - 8.0),
                         );
                         if *first_frame {
@@ -1928,7 +2054,7 @@ impl super::MyApp {
                         }
                     } else {
                         let line_txt = if m.line.is_empty() {
-                            "+ add line".to_owned()
+                            crate::brand::tr("+ add line", "+ agregar línea").to_owned()
                         } else {
                             m.line.replace('\n', " · ")
                         };
@@ -1967,11 +2093,11 @@ impl super::MyApp {
                         let tags: String = [
                             (
                                 idxs.iter().any(|&j| self.dib.marks[j].unsaved),
-                                " · unsaved",
+                                crate::brand::tr(" · unsaved", " · sin guardar"),
                             ),
                             (
                                 idxs.iter().any(|&j| !self.dib.marks[j].edited.is_empty()),
-                                " · edited",
+                                crate::brand::tr(" · edited", " · editada"),
                             ),
                         ]
                         .iter()
@@ -2120,7 +2246,10 @@ impl super::MyApp {
                     );
                     let pr = ui
                         .interact(pen, ui.id().with(("pen", k)), Sense::click())
-                        .on_hover_text("Edit or delete this reading");
+                        .on_hover_text(crate::brand::tr(
+                            "Edit or delete this reading",
+                            "Editar o borrar esta lectura",
+                        ));
                     // shown while the pointer is on the row (it would cover long times)
                     if rresp.hovered() || pr.hovered() {
                         ui.painter()
@@ -2156,7 +2285,7 @@ impl super::MyApp {
                                 });
                                 ui.label(
                                     RichText::new(if mk.line.is_empty() {
-                                        "(no line name)"
+                                        crate::brand::tr("(no line name)", "(sin nombre de línea)")
                                     } else {
                                         &mk.line
                                     })
@@ -2165,7 +2294,8 @@ impl super::MyApp {
                                 ui.label(RichText::new(mk.display()).monospace().size(20.0));
                                 if !mk.note.is_empty() {
                                     ui.label(
-                                        RichText::new(format!("Note: {}", mk.note)).color(YELLOW),
+                                        RichText::new(crate::trf!("Note: {}", "Nota: {}", mk.note))
+                                            .color(YELLOW),
                                     );
                                 }
                                 ui.label(
@@ -2194,8 +2324,11 @@ impl super::MyApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui
-                .button("Open history")
-                .on_hover_text("All jobs, filters, export to Excel")
+                .button(crate::brand::tr("Open history", "Abrir historial"))
+                .on_hover_text(crate::brand::tr(
+                    "All jobs, filters, export to Excel",
+                    "Todos los trabajos, filtros, exportar a Excel",
+                ))
                 .clicked()
             {
                 self.dib.hw.open = true;
@@ -2257,16 +2390,22 @@ impl super::MyApp {
             self.job.diode_direct = d;
             self.dib_toast(
                 if d {
-                    "Diode direct · black probe on ground"
+                    crate::brand::tr(
+                        "Diode direct · black probe on ground",
+                        "Diodo directo · punta negra a tierra",
+                    )
                 } else {
-                    "Diode indirect · red probe on ground"
+                    crate::brand::tr(
+                        "Diode indirect · red probe on ground",
+                        "Diodo indirecto · punta roja a tierra",
+                    )
                 },
                 now,
             );
         }
         if let Some(t) = copy_req {
             ui.ctx().copy_text(t.clone());
-            self.dib_toast(format!("Copied “{t}”"), now);
+            self.dib_toast(crate::trf!("Copied “{t}”", "Copiado “{t}”"), now);
         }
         if let Some(ids) = edit_req {
             self.dib_open_edit(&ids);
@@ -2322,11 +2461,15 @@ impl super::MyApp {
         }
         self.dib_toast(
             if !ok {
-                "⚠ Could not rename in the file".to_owned()
+                crate::brand::tr(
+                    "⚠ Could not rename in the file",
+                    "⚠ No se pudo renombrar en el archivo",
+                )
+                .to_owned()
             } else if text.is_empty() {
-                "Line name removed".to_owned()
+                crate::brand::tr("Line name removed", "Nombre de línea borrado").to_owned()
             } else {
-                format!("Renamed to {text}")
+                crate::trf!("Renamed to {text}", "Renombrado a {text}")
             },
             now,
         );
@@ -2359,13 +2502,19 @@ impl super::MyApp {
         } else {
             ui.horizontal(|ui| {
                 if ui
-                    .add(egui::Button::new("Graph").selected(!self.dib.tab_hist))
+                    .add(
+                        egui::Button::new(crate::brand::tr("Graph", "Gráfica"))
+                            .selected(!self.dib.tab_hist),
+                    )
                     .clicked()
                 {
                     self.dib.tab_hist = false;
                 }
                 if ui
-                    .add(egui::Button::new("Histogram").selected(self.dib.tab_hist))
+                    .add(
+                        egui::Button::new(crate::brand::tr("Histogram", "Histograma"))
+                            .selected(self.dib.tab_hist),
+                    )
                     .clicked()
                 {
                     self.dib.tab_hist = true;
@@ -2404,7 +2553,10 @@ impl super::MyApp {
             70.0
         };
         let h = (ui.available_height() - bottom).max(if compact { 60.0 } else { 120.0 });
-        let hint = "Drag = measure · scroll = zoom · Shift+scroll or drag the time labels = go back · double-click = Live";
+        let hint = crate::brand::tr(
+            "Drag = measure · scroll = zoom · Shift+scroll or drag the time labels = go back · double-click = Live",
+            "Arrastrar = medir · rueda = zoom · Shift+rueda o arrastrar las horas = retroceder · doble clic = En vivo",
+        );
         let mut stats = None;
         ui.allocate_ui(Vec2::new(ui.available_width(), h), |ui| {
             stats = self
@@ -2433,9 +2585,9 @@ impl super::MyApp {
             );
             let f = |v: f64| super::dib_graph::fmt_val(v * k, u);
             for (n, v) in [
-                ("min", stats.map(|s| s.0)),
-                ("avg", stats.map(|s| s.1)),
-                ("max", stats.map(|s| s.2)),
+                (crate::brand::tr("min", "mín"), stats.map(|s| s.0)),
+                (crate::brand::tr("avg", "prom"), stats.map(|s| s.1)),
+                (crate::brand::tr("max", "máx"), stats.map(|s| s.2)),
             ] {
                 ui.label(
                     RichText::new(format!("{n} {}", v.map(f).unwrap_or("-".into())))
@@ -2450,7 +2602,11 @@ impl super::MyApp {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Update interval").small().color(DIM));
+            ui.label(
+                RichText::new(crate::brand::tr("Update interval", "Intervalo"))
+                    .small()
+                    .color(DIM),
+            );
             let mut ms = self.graph_update_interval_ms as f64;
             if ui
                 .add(
@@ -2468,17 +2624,29 @@ impl super::MyApp {
             } else {
                 ui.add_space(12.0);
             }
-            ui.label(RichText::new("Keep in memory").small().color(DIM));
+            ui.label(
+                RichText::new(crate::brand::tr("Keep in memory", "Guardar en memoria"))
+                    .small()
+                    .color(DIM),
+            );
             egui::ComboBox::from_id_salt("keep_mem")
                 .selected_text(match self.job.keep_secs {
                     600 => "10 min",
-                    3600 => "1 hour",
-                    _ => "8 hours",
+                    3600 => crate::brand::tr("1 hour", "1 hora"),
+                    _ => crate::brand::tr("8 hours", "8 horas"),
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.job.keep_secs, 600, "10 min");
-                    ui.selectable_value(&mut self.job.keep_secs, 3600, "1 hour");
-                    ui.selectable_value(&mut self.job.keep_secs, 28_800, "8 hours");
+                    ui.selectable_value(
+                        &mut self.job.keep_secs,
+                        3600,
+                        crate::brand::tr("1 hour", "1 hora"),
+                    );
+                    ui.selectable_value(
+                        &mut self.job.keep_secs,
+                        28_800,
+                        crate::brand::tr("8 hours", "8 horas"),
+                    );
                 });
         });
     }
@@ -2508,7 +2676,13 @@ impl super::MyApp {
         );
         let rect = rect.intersect(full);
         if !rect.is_positive() || rect.width() * ppp < 1.0 || rect.height() * ppp < 1.0 {
-            self.dib_toast("⚠ Graph not saved – try again", now);
+            self.dib_toast(
+                crate::brand::tr(
+                    "⚠ Graph not saved – try again",
+                    "⚠ Gráfica no guardada – inténtalo de nuevo",
+                ),
+                now,
+            );
             return;
         }
         let region = img.region(&rect, Some(ppp));
@@ -2527,8 +2701,17 @@ impl super::MyApp {
         let _ = std::fs::create_dir_all(self.job.folder_path());
         let res = image::RgbaImage::from_raw(w, h, bytes).map(|im| im.save(&path));
         match res {
-            Some(Ok(())) => self.dib_toast(format!("Graph saved · {}", path.display()), now),
-            _ => self.dib_toast("⚠ Could not save the graph image", now),
+            Some(Ok(())) => self.dib_toast(
+                crate::trf!("Graph saved · {}", "Gráfica guardada · {}", path.display()),
+                now,
+            ),
+            _ => self.dib_toast(
+                crate::brand::tr(
+                    "⚠ Could not save the graph image",
+                    "⚠ No se pudo guardar la imagen de la gráfica",
+                ),
+                now,
+            ),
         }
     }
 
@@ -2546,15 +2729,15 @@ impl super::MyApp {
                 self.dib.trace.clear();
                 self.dib.graph.live = true;
                 self.dib.graph.measure = None;
-                self.dib_toast("Graph reset", now);
+                self.dib_toast(crate::brand::tr("Graph reset", "Gráfica reiniciada"), now);
             } else if action == "rec" {
                 self.job.rec_on = !self.job.rec_on;
                 self.job_ui.rec_since = None;
                 self.dib_toast(
                     if self.job.rec_on {
-                        "Recording"
+                        crate::brand::tr("Recording", "Grabando")
                     } else {
-                        "Recording stopped"
+                        crate::brand::tr("Recording stopped", "Grabación detenida")
                     },
                     now,
                 );
@@ -2567,14 +2750,14 @@ impl super::MyApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui
-                .button("⚙ Settings")
-                .on_hover_text("Settings (Ctrl+,)")
+                .button(crate::brand::tr("⚙ Settings", "⚙ Ajustes"))
+                .on_hover_text(crate::brand::tr("Settings (Ctrl+,)", "Ajustes (Ctrl+,)"))
                 .clicked()
             {
                 self.dib.settings_open = !self.dib.settings_open;
             }
             ui.add(
-                egui::Image::new(egui::include_image!("../../assets/railmeter-64.png"))
+                egui::Image::new(crate::brand::SMALL_ICON)
                     .fit_to_exact_size(egui::vec2(16.0, 16.0)),
             );
             ui.label(
@@ -2611,11 +2794,12 @@ impl super::MyApp {
                     return;
                 }
                 let txt = if self.metermode == MeterMode::Temp && self.cal_tool().is_none() {
-                    "Pick or add a tool to start recording".to_owned()
+                    crate::brand::tr("Pick or add a tool to start recording", "Elige o agrega una herramienta para empezar a grabar").to_owned()
                 } else if !self.job_saves() {
-                    "Not saving – start a work order or Misc job to keep readings".to_owned()
+                    crate::brand::tr("Not saving – start a work order or Misc job to keep readings", "Sin guardar – inicia una orden de trabajo o un trabajo varios para conservar las lecturas").to_owned()
                 } else {
-                    format!("Saving to {}", self.job_csv_path().display())
+                    crate::trf!(
+"Saving to {}", "Guardando en {}", self.job_csv_path().display())
                 };
                 let r = ui
                     .add(
@@ -2624,7 +2808,7 @@ impl super::MyApp {
                             .sense(Sense::click()),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Open the folder");
+                    .on_hover_text(crate::brand::tr("Open the folder", "Abrir la carpeta"));
                 if r.hovered() {
                     ui.painter().line_segment(
                         [r.rect.left_bottom(), r.rect.right_bottom()],
@@ -2665,7 +2849,9 @@ impl super::MyApp {
         // open (and responsive) until they finish; app_close_tick closes it.
         if self.app_close_busy() && (!self.app_close_overdue() || self.job_ui.recorder.busy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dib.toast_pending = Some("Saving before closing…".into());
+            self.dib.toast_pending = Some(
+                crate::brand::tr("Saving before closing…", "Guardando antes de cerrar…").into(),
+            );
         }
     }
 
@@ -2806,7 +2992,13 @@ impl super::MyApp {
         });
         ui.add_space(6.0);
         if self.metermode == MeterMode::Temp {
-            ui.label(RichText::new("Temperature calibration is in the full window.").color(DIM));
+            ui.label(
+                RichText::new(crate::brand::tr(
+                    "Temperature calibration is in the full window.",
+                    "La calibración de temperatura está en la ventana completa.",
+                ))
+                .color(DIM),
+            );
             return;
         }
         self.dib_mark_row(ui, now, false);
@@ -2833,23 +3025,28 @@ impl super::MyApp {
             .clone();
         egui::Modal::new(egui::Id::new("resume_prompt")).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new("⚠ RailMeter didn't close normally last time").color(Color32::from_rgb(0xff, 0xb3, 0x6b)));
-            let title = if job::is_misc_id(&wo) { format!("Continue misc job {wo}?") } else { format!("Continue {wo}?") };
+            ui.label(RichText::new(crate::brand::tr("⚠ RailMeter didn't close normally last time", "⚠ El programa no se cerró bien la última vez")).color(Color32::from_rgb(0xff, 0xb3, 0x6b)));
+            let title = if job::is_misc_id(&wo) { crate::trf!(
+"Continue misc job {wo}?", "¿Continuar el trabajo varios {wo}?") } else { crate::trf!(
+"Continue {wo}?", "¿Continuar {wo}?") };
             ui.label(RichText::new(title).size(18.0).strong().color(YELLOW));
-            ui.label(format!("{}{} readings saved today{}", if dev.is_empty() { String::new() } else { format!("{dev} · ") }, rows, if last.is_empty() { String::new() } else { format!(" · last {}", last.get(11..16).unwrap_or("")) }));
-            ui.label(RichText::new("Nothing was lost: every reading was already in the file. Continue keeps writing to the same file.").small().color(DIM));
+            ui.label(crate::trf!(
+"{}{} readings saved today{}", "{}{} lecturas guardadas hoy{}", if dev.is_empty() { String::new() } else { format!("{dev} · ") }, rows, if last.is_empty() { String::new() } else { crate::trf!(
+" · last {}", " · última {}", last.get(11..16).unwrap_or("")) }));
+            ui.label(RichText::new(crate::brand::tr("Nothing was lost: every reading was already in the file. Continue keeps writing to the same file.", "No se perdió nada: todas las lecturas ya estaban en el archivo. Continuar sigue escribiendo en el mismo archivo.")).small().color(DIM));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new("Continue job").fill(BLUE_BTN)).clicked() {
+                    if ui.add(egui::Button::new(crate::brand::ink(RichText::new(crate::brand::tr("Continue job", "Continuar trabajo")), true)).fill(BLUE_BTN)).clicked() {
                         self.dib.resume_prompt = false;
-                        self.dib_toast(format!("Continuing {wo} · same file"), now);
+                        self.dib_toast(crate::trf!(
+"Continuing {wo} · same file", "Continuando {wo} · mismo archivo"), now);
                     }
-                    if ui.button("Start a new job").clicked() {
+                    if ui.button(crate::brand::tr("Start a new job", "Empezar un trabajo nuevo")).clicked() {
                         self.dib.resume_prompt = false;
                         self.job_new_pub(now);
                     }
-                    if ui.button("Start a misc job").clicked() {
+                    if ui.button(crate::brand::tr("Start a misc job", "Empezar un trabajo varios")).clicked() {
                         self.dib.resume_prompt = false;
                         self.job_misc_pub(now);
                     }
@@ -2873,7 +3070,11 @@ impl super::MyApp {
         let size = Vec2::new(460.0, (work.height() - 80.0).clamp(360.0, 900.0));
         let pos = work.min + (work.size() - size) / 2.0;
         let mut builder = egui::ViewportBuilder::default()
-            .with_title("RailMeter · Settings")
+            .with_title(format!(
+                "{} · {}",
+                crate::brand::APP_NAME,
+                crate::brand::tr("Settings", "Ajustes")
+            ))
             .with_icon(crate::app_icon())
             .with_inner_size(size)
             .with_min_inner_size([420.0, 300.0])
@@ -2894,7 +3095,7 @@ impl super::MyApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Image::new(egui::include_image!("../../assets/railmeter-64.png"))
+                        egui::Image::new(crate::brand::SMALL_ICON)
                             .fit_to_exact_size(egui::vec2(20.0, 20.0)),
                     );
                     ui.label(
@@ -2908,21 +3109,24 @@ impl super::MyApp {
                         .color(Color32::from_gray(200)),
                     );
                 });
+                if crate::brand::SPANISH {
+                    ui.label(RichText::new(crate::brand::CREDIT).size(11.0).color(Color32::from_gray(160)));
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let small = |t: &str| RichText::new(t).size(11.0).color(Color32::from_gray(140));
-                    ui.label(small("Based on "));
+                    ui.label(small(crate::brand::tr("Based on ", "Basado en ")));
                     ui.hyperlink_to(RichText::new("RustyMeter").size(11.0), "https://github.com/markusdd/rusty_meter");
-                    ui.label(small(" by Markus Krause (MIT) · thanks to TheHWCave · "));
-                    ui.hyperlink_to(RichText::new("support Markus").size(11.0), "https://ko-fi.com/R6R8DQO8C");
+                    ui.label(small(crate::brand::tr(" by Markus Krause (MIT) · thanks to TheHWCave · ", " de Markus Krause (MIT) · gracias a TheHWCave · ")));
+                    ui.hyperlink_to(RichText::new(crate::brand::tr("support Markus", "apoyar a Markus")).size(11.0), "https://ko-fi.com/R6R8DQO8C");
                 });
                 ui.add_space(6.0);
             });
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Settings").size(18.0).strong());
+                    ui.label(RichText::new(crate::brand::tr("Settings", "Ajustes")).size(18.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(crate::brand::tr("Close", "Cerrar")).clicked() {
                             open = false;
                         }
                     });
@@ -2941,19 +3145,19 @@ impl super::MyApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
                         });
                     };
-                    sec(ui, "Files and logs");
+                    sec(ui, crate::brand::tr("Files and logs", "Archivos y registros"));
                     ui.horizontal(|ui| {
-                        ui.label("Save folder");
+                        ui.label(crate::brand::tr("Save folder", "Carpeta de guardado"));
                         ui.label(RichText::new(self.job.folder_path().display().to_string()).monospace().small().color(GREEN));
                     });
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Open folder").clicked() {
+                            if ui.button(crate::brand::tr("Open folder", "Abrir carpeta")).clicked() {
                                 let p = self.job.folder_path();
                                 let _ = std::fs::create_dir_all(&p);
                                 open_in_file_manager(&p);
                             }
-                            if ui.button("Browse…").clicked() {
+                            if ui.button(crate::brand::tr("Browse…", "Buscar…")).clicked() {
                                 if let Some(p) = rfd::FileDialog::new().set_directory(self.job.folder_path()).pick_folder() {
                                     self.job_ui.recorder.close();
                                     let _ = std::fs::remove_file(self.dib_marker());
@@ -2968,28 +3172,28 @@ impl super::MyApp {
                             }
                         });
                     });
-                    ui.label(RichText::new("File name: <work order>_<device>_<date>.xlsx").small().color(DIM));
+                    ui.label(RichText::new(crate::brand::tr("File name: <work order>_<device>_<date>.xlsx", "Nombre del archivo: <orden>_<equipo>_<fecha>.xlsx")).small().color(DIM));
                     let keep = &mut self.job.keep_csv_days;
-                    row(ui, "Keep recordings", &mut |ui| {
-                        egui::ComboBox::from_id_salt("keep_csv").selected_text(match *keep { 0 => "Forever", 365 => "1 year", _ => "90 days" }).show_ui(ui, |ui| {
-                            ui.selectable_value(keep, 0, "Forever");
-                            ui.selectable_value(keep, 365, "1 year");
-                            ui.selectable_value(keep, 90, "90 days");
+                    row(ui, crate::brand::tr("Keep recordings", "Conservar grabaciones"), &mut |ui| {
+                        egui::ComboBox::from_id_salt("keep_csv").selected_text(match *keep { 0 => crate::brand::tr("Forever", "Siempre"), 365 => crate::brand::tr("1 year", "1 año"), _ => crate::brand::tr("90 days", "90 días") }).show_ui(ui, |ui| {
+                            ui.selectable_value(keep, 0, crate::brand::tr("Forever", "Siempre"));
+                            ui.selectable_value(keep, 365, crate::brand::tr("1 year", "1 año"));
+                            ui.selectable_value(keep, 90, crate::brand::tr("90 days", "90 días"));
                         });
                     });
-                    ui.checkbox(&mut self.job.net_copy, "Also copy reports to a network folder");
+                    ui.checkbox(&mut self.job.net_copy, crate::brand::tr("Also copy reports to a network folder", "Copiar también los reportes a una carpeta de red"));
                     if self.job.net_copy {
                         ui.horizontal(|ui| {
-                            ui.label("Network folder");
+                            ui.label(crate::brand::tr("Network folder", "Carpeta de red"));
                             ui.add(egui::TextEdit::singleline(&mut self.job.net_folder).hint_text(r"\\SERVER\RailMeter").desired_width(220.0));
                         });
-                        ui.label(RichText::new("Saves on this PC first (works offline), then copies when the folder is reachable.").small().color(DIM));
+                        ui.label(RichText::new(crate::brand::tr("Saves on this PC first (works offline), then copies when the folder is reachable.", "Guarda primero en esta PC (funciona sin red) y copia cuando la carpeta esté disponible.")).small().color(DIM));
                     }
-                    sec(ui, "Recording");
-                    ui.checkbox(&mut self.job.rec_on, "Recording now");
-                    ui.checkbox(&mut self.job.rec_on_start, "Turn recording on every time the app starts");
+                    sec(ui, crate::brand::tr("Recording", "Grabación"));
+                    ui.checkbox(&mut self.job.rec_on, crate::brand::tr("Recording now", "Grabando ahora"));
+                    ui.checkbox(&mut self.job.rec_on_start, crate::brand::tr("Turn recording on every time the app starts", "Activar la grabación cada vez que se abre el programa"));
                     let every = &mut self.job.rec_every_ms;
-                    row(ui, "Save a row every", &mut |ui| {
+                    row(ui, crate::brand::tr("Save a row every", "Guardar una fila cada"), &mut |ui| {
                         egui::ComboBox::from_id_salt("rec_every").selected_text(format!("{} s", *every / 1000)).show_ui(ui, |ui| {
                             ui.selectable_value(every, 1000, "1 s");
                             ui.selectable_value(every, 2000, "2 s");
@@ -2997,20 +3201,20 @@ impl super::MyApp {
                         });
                     });
                     let when = &mut self.job.report_when;
-                    row(ui, "Make Excel report", &mut |ui| {
-                        let names = ["Job change + app close", "Job change only", "Only when I press Save"];
+                    row(ui, crate::brand::tr("Make Excel report", "Hacer reporte de Excel"), &mut |ui| {
+                        let names = [crate::brand::tr("Job change + app close", "Al cambiar de trabajo y al cerrar"), crate::brand::tr("Job change only", "Solo al cambiar de trabajo"), crate::brand::tr("Only when I press Save", "Solo cuando pulso Guardar")];
                         egui::ComboBox::from_id_salt("rep_when").selected_text(names[(*when as usize).min(2)]).width(190.0).show_ui(ui, |ui| {
                             for (i, n) in names.iter().enumerate() {
                                 ui.selectable_value(when, i as u8, *n);
                             }
                         });
                     });
-                    sec(ui, "Job");
+                    sec(ui, crate::brand::tr("Job", "Trabajo"));
                     ui.horizontal(|ui| {
-                        ui.label("Work order prefix");
+                        ui.label(crate::brand::tr("Work order prefix", "Prefijo de la orden"));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let r = ui.add(egui::TextEdit::singleline(&mut self.job.wo_prefix).desired_width(110.0))
-                                .on_hover_text("Letters, numbers and - only (they become part of the file names)");
+                                .on_hover_text(crate::brand::tr("Letters, numbers and - only (they become part of the file names)", "Solo letras, números y - (forman parte de los nombres de archivo)"));
                             if r.changed() {
                                 // other characters break the file names (WO. / WO# / spaces)
                                 self.job.wo_prefix.retain(|c| c.is_ascii_alphanumeric() || c == '-');
@@ -3018,7 +3222,7 @@ impl super::MyApp {
                         });
                     });
                     let digits = &mut self.job.wo_digits;
-                    row(ui, "Digits", &mut |ui| {
+                    row(ui, crate::brand::tr("Digits", "Dígitos"), &mut |ui| {
                         egui::ComboBox::from_id_salt("wo_digits").selected_text(format!("{}", *digits)).show_ui(ui, |ui| {
                             for d in 4..=8 {
                                 ui.selectable_value(digits, d, format!("{d}"));
@@ -3026,30 +3230,30 @@ impl super::MyApp {
                         });
                     });
                     let lang = &mut self.job.report_lang;
-                    row(ui, "Report language", &mut |ui| {
-                        egui::ComboBox::from_id_salt("rep_lang").selected_text(match lang.as_str() { "es" => "Español", "en+es" => "English + Español", _ => "English" }).show_ui(ui, |ui| {
-                            ui.selectable_value(lang, "en".to_owned(), "English");
-                            ui.selectable_value(lang, "en+es".to_owned(), "English + Español");
+                    row(ui, crate::brand::tr("Report language", "Idioma del reporte"), &mut |ui| {
+                        egui::ComboBox::from_id_salt("rep_lang").selected_text(match lang.as_str() { "es" => "Español", "en+es" => crate::brand::tr("English + Español", "Inglés + Español"), _ => crate::brand::tr("English", "Inglés") }).show_ui(ui, |ui| {
+                            ui.selectable_value(lang, "en".to_owned(), crate::brand::tr("English", "Inglés"));
+                            ui.selectable_value(lang, "en+es".to_owned(), crate::brand::tr("English + Español", "Inglés + Español"));
                             ui.selectable_value(lang, "es".to_owned(), "Español");
                         });
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Report shop name");
+                        ui.label(crate::brand::tr("Report shop name", "Nombre del taller en el reporte"));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add(egui::TextEdit::singleline(&mut self.job.report_shop).desired_width(210.0));
                         });
                     });
-                    sec(ui, "Meter");
+                    sec(ui, crate::brand::tr("Meter", "Medidor"));
                     if self.connection_type != super::ConnectionType::VictorHid {
                         let mut refresh = false;
                         let port = &mut self.serial_port;
                         let ports = &self.portlist;
-                        row(ui, "Meter port", &mut |ui| {
-                            if ui.small_button("⟳").on_hover_text("Look for ports again").clicked() {
+                        row(ui, crate::brand::tr("Meter port", "Puerto del medidor"), &mut |ui| {
+                            if ui.small_button("⟳").on_hover_text(crate::brand::tr("Look for ports again", "Buscar puertos otra vez")).clicked() {
                                 refresh = true;
                             }
                             egui::ComboBox::from_id_salt("meter_port")
-                                .selected_text(if port.is_empty() { "choose…".to_owned() } else { port.clone() })
+                                .selected_text(if port.is_empty() { crate::brand::tr("choose…", "elegir…").to_owned() } else { port.clone() })
                                 .show_ui(ui, |ui| {
                                     for p in ports {
                                         ui.selectable_value(port, p.clone(), p);
@@ -3061,33 +3265,33 @@ impl super::MyApp {
                         }
                     }
                     self.dib_meter_log_row(ui, now);
-                    ui.checkbox(&mut self.auto_connect, "Connect automatically")
-                        .on_hover_text("Connects to this meter when RailMeter opens, and again by itself when it is plugged back in or switched on. Disconnect turns it off until you press Connect.");
+                    ui.checkbox(&mut self.auto_connect, crate::brand::tr("Connect automatically", "Conectar automáticamente"))
+                        .on_hover_text(crate::brand::tr("Connects to this meter when RailMeter opens, and again by itself when it is plugged back in or switched on. Disconnect turns it off until you press Connect.", "Se conecta a este medidor al abrir el programa, y otra vez solo cuando se vuelve a conectar o encender. Desconectar lo apaga hasta que pulses Conectar."));
                     let baud = &mut self.baud_rate;
-                    row(ui, "Baud rate", &mut |ui| {
+                    row(ui, crate::brand::tr("Baud rate", "Velocidad (baudios)"), &mut |ui| {
                         egui::ComboBox::from_id_salt("baud").selected_text(format!("{}", *baud)).show_ui(ui, |ui| {
                             for b in [9600u32, 19200, 38400, 57600, 115200] {
                                 ui.selectable_value(baud, b, format!("{b}"));
                             }
                         });
                     });
-                    if ui.button("More meter settings…").on_hover_text("Serial details, thresholds, colors").clicked() {
+                    if ui.button(crate::brand::tr("More meter settings…", "Más ajustes del medidor…")).on_hover_text(crate::brand::tr("Serial details, thresholds, colors", "Detalles del puerto, umbrales, colores")).clicked() {
                         self.settings_open = true;
                     }
-                    sec(ui, "Windows");
-                    ui.label(RichText::new("Window size and position are remembered.").small().color(DIM));
-                    ui.checkbox(&mut self.job.crash_prompt, "Offer to continue the last job after a crash");
-                    ui.checkbox(&mut self.job.start_pinned, "Mini window starts pinned on top");
+                    sec(ui, crate::brand::tr("Windows", "Ventanas"));
+                    ui.label(RichText::new(crate::brand::tr("Window size and position are remembered.", "Se recuerdan el tamaño y la posición de la ventana.")).small().color(DIM));
+                    ui.checkbox(&mut self.job.crash_prompt, crate::brand::tr("Offer to continue the last job after a crash", "Ofrecer continuar el último trabajo después de un cierre inesperado"));
+                    ui.checkbox(&mut self.job.start_pinned, crate::brand::tr("Mini window starts pinned on top", "La ventana mini empieza fijada encima"));
                     let rpp = &mut self.job.rows_per_page;
-                    row(ui, "History rows per page", &mut |ui| {
+                    row(ui, crate::brand::tr("History rows per page", "Filas del historial por página"), &mut |ui| {
                         egui::ComboBox::from_id_salt("rpp").selected_text(format!("{}", *rpp)).show_ui(ui, |ui| {
                             for n in [10usize, 15] {
                                 ui.selectable_value(rpp, n, format!("{n}"));
                             }
                         });
                     });
-                    sec(ui, "Hotkeys (work in any program)");
-                    ui.checkbox(&mut self.job.hotkeys_on, "Global hotkeys on");
+                    sec(ui, crate::brand::tr("Hotkeys (work in any program)", "Atajos de teclado (funcionan en cualquier programa)"));
+                    ui.checkbox(&mut self.job.hotkeys_on, crate::brand::tr("Global hotkeys on", "Atajos globales activados"));
                     let n = self.job.hotkeys.len();
                     for k in 0..n {
                         let action = self.job.hotkeys[k].0.clone();
@@ -3112,20 +3316,20 @@ impl super::MyApp {
                         }
                     }
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Settings window: Ctrl+, (inside RailMeter)").small().color(DIM));
+                        ui.label(RichText::new(crate::brand::tr("Settings window: Ctrl+, (inside RailMeter)", "Ventana de ajustes: Ctrl+, (dentro del programa)")).small().color(DIM));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Reset keys").clicked() {
+                            if ui.small_button(crate::brand::tr("Reset keys", "Restablecer teclas")).clicked() {
                                 self.job.hotkeys = super::hotkeys::default_keys();
                             }
                         });
                     });
-                    sec(ui, "Advanced");
+                    sec(ui, crate::brand::tr("Advanced", "Avanzado"));
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        if ui.checkbox(&mut self.agent_control, "Allow agent control").changed() && self.agent_control {
+                        if ui.checkbox(&mut self.agent_control, crate::brand::tr("Allow agent control", "Permitir control por agente")).changed() && self.agent_control {
                             self.agent_listen = true;
                         }
-                        if ui.button("Agent…").clicked() {
+                        if ui.button(crate::brand::tr("Agent…", "Agente…")).clicked() {
                             self.agent_open = true;
                         }
                     }
@@ -3146,13 +3350,17 @@ impl super::MyApp {
         }
         let mut open = true;
         let screen = ctx.content_rect();
-        egui::Window::new("RailMeter · History")
-            .open(&mut open)
-            .collapsible(false)
-            .default_size([screen.width().min(1180.0) - 40.0, screen.height() - 120.0])
-            .show(ctx, |ui| {
-                self.dib_history_window_ui(ui, now);
-            });
+        egui::Window::new(format!(
+            "{} · {}",
+            crate::brand::APP_NAME,
+            crate::brand::tr("History", "Historial")
+        ))
+        .open(&mut open)
+        .collapsible(false)
+        .default_size([screen.width().min(1180.0) - 40.0, screen.height() - 120.0])
+        .show(ctx, |ui| {
+            self.dib_history_window_ui(ui, now);
+        });
         if !open {
             self.dib.hw.open = false;
         }
@@ -3241,14 +3449,22 @@ impl super::MyApp {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new("Mode").small().color(DIM));
+                ui.label(
+                    RichText::new(crate::brand::tr("Mode", "Modo"))
+                        .small()
+                        .color(DIM),
+                );
                 let m = &mut self.dib.hw.mode;
                 egui::ComboBox::from_id_salt("hw_mode")
-                    .selected_text(if m.is_empty() { "All" } else { m.as_str() })
+                    .selected_text(if m.is_empty() {
+                        crate::brand::tr("All", "Todo")
+                    } else {
+                        m.as_str()
+                    })
                     .width(80.0)
                     .show_ui(ui, |ui| {
                         for (v, n) in [
-                            ("", "All"),
+                            ("", crate::brand::tr("All", "Todo")),
                             ("Diode", "Diode"),
                             ("VDC", "VDC"),
                             ("Ohm", "Ohm"),
@@ -3260,48 +3476,67 @@ impl super::MyApp {
                     });
             });
             ui.vertical(|ui| {
-                ui.label(RichText::new("Date").small().color(DIM));
+                ui.label(
+                    RichText::new(crate::brand::tr("Date", "Fecha"))
+                        .small()
+                        .color(DIM),
+                );
                 let d = &mut self.dib.hw.date;
                 egui::ComboBox::from_id_salt("hw_date")
                     .selected_text(match d {
-                        HwDate::Today => "Today",
-                        HwDate::Week => "This week",
-                        HwDate::Month => "This month",
-                        HwDate::All => "All",
+                        HwDate::Today => crate::brand::tr("Today", "Hoy"),
+                        HwDate::Week => crate::brand::tr("This week", "Esta semana"),
+                        HwDate::Month => crate::brand::tr("This month", "Este mes"),
+                        HwDate::All => crate::brand::tr("All", "Todo"),
                     })
                     .width(90.0)
                     .show_ui(ui, |ui| {
                         for (v, n) in [
-                            (HwDate::Today, "Today"),
-                            (HwDate::Week, "This week"),
-                            (HwDate::Month, "This month"),
-                            (HwDate::All, "All"),
+                            (HwDate::Today, crate::brand::tr("Today", "Hoy")),
+                            (HwDate::Week, crate::brand::tr("This week", "Esta semana")),
+                            (HwDate::Month, crate::brand::tr("This month", "Este mes")),
+                            (HwDate::All, crate::brand::tr("All", "Todo")),
                         ] {
                             changed |= ui.selectable_value(d, v, n).changed();
                         }
                     });
             });
             ui.vertical(|ui| {
-                ui.label(RichText::new("Job").small().color(DIM));
+                ui.label(
+                    RichText::new(crate::brand::tr("Job", "Trabajo"))
+                        .small()
+                        .color(DIM),
+                );
                 changed |= self.dib_job_search_box(ui, now);
             });
             ui.vertical(|ui| {
-                ui.label(RichText::new("Search").small().color(DIM));
+                ui.label(
+                    RichText::new(crate::brand::tr("Search", "Buscar"))
+                        .small()
+                        .color(DIM),
+                );
                 changed |= ui
                     .add(
                         egui::TextEdit::singleline(&mut self.dib.hw.search)
-                            .hint_text("Line, note, device, value…")
+                            .hint_text(crate::brand::tr(
+                                "Line, note, device, value…",
+                                "Línea, nota, equipo, valor…",
+                            ))
                             .desired_width(ui.available_width() - 260.0),
                     )
                     .changed();
             });
             ui.vertical(|ui| {
-                ui.label(RichText::new("Sort").small().color(DIM));
+                ui.label(
+                    RichText::new(crate::brand::tr("Sort", "Orden"))
+                        .small()
+                        .color(DIM),
+                );
                 if ui
                     .button(if self.dib.hw.oldest_first {
-                        "Oldest first"
+                        crate::brand::tr("Oldest first", "Más antiguas primero")
                     } else {
-                        "Newest first"
+                        crate::brand::tr("Newest first", "Más recientes primero")
                     })
                     .clicked()
                 {
@@ -3311,7 +3546,10 @@ impl super::MyApp {
             });
             ui.vertical(|ui| {
                 ui.label(" ");
-                if ui.button("Export to Excel").clicked() {
+                if ui
+                    .button(crate::brand::tr("Export to Excel", "Exportar a Excel"))
+                    .clicked()
+                {
                     let ids = self.hw_filtered();
                     match super::report::export_history(
                         &self.job.folder_path(),
@@ -3319,10 +3557,18 @@ impl super::MyApp {
                         &ids,
                     ) {
                         Ok(p) => self.dib_toast(
-                            format!("Exported {} readings · {}", ids.len(), p.display()),
+                            crate::trf!(
+                                "Exported {} readings · {}",
+                                "Exportadas {} lecturas · {}",
+                                ids.len(),
+                                p.display()
+                            ),
                             now,
                         ),
-                        Err(e) => self.dib_toast(format!("⚠ Export failed: {e}"), now),
+                        Err(e) => self.dib_toast(
+                            crate::trf!("⚠ Export failed: {e}", "⚠ Falló la exportación: {e}"),
+                            now,
+                        ),
                     }
                 }
             });
@@ -3340,18 +3586,26 @@ impl super::MyApp {
         let per = 25;
         let pages = rows.len().div_ceil(per).max(1);
         self.dib.hw.page = self.dib.hw.page.min(pages - 1);
-        let mut cols: Vec<&str> = vec!["", "Time"];
+        let mut cols: Vec<&str> = vec!["", crate::brand::tr("Time", "Hora")];
         if !diode {
-            cols.push("Mode");
+            cols.push(crate::brand::tr("Mode", "Modo"));
         }
-        cols.push("Line");
+        cols.push(crate::brand::tr("Line", "Línea"));
         if diode || all {
-            cols.extend(["Indirect", "Direct", "Ratio"]);
+            cols.extend([
+                crate::brand::tr("Indirect", "Indirecto"),
+                crate::brand::tr("Direct", "Directo"),
+                crate::brand::tr("Ratio", "Relación"),
+            ]);
         }
         if !diode {
-            cols.push("Value");
+            cols.push(crate::brand::tr("Value", "Valor"));
         }
-        cols.extend(["Note", "Work order", "Device"]);
+        cols.extend([
+            crate::brand::tr("Note", "Nota"),
+            crate::brand::tr("Work order", "Orden de trabajo"),
+            crate::brand::tr("Device", "Equipo"),
+        ]);
         let mut rename_req: Option<(Vec<(String, String)>, String)> = None;
         let mut edit_req: Option<Vec<usize>> = None;
         let avail = ui.available_height() - 34.0;
@@ -3390,7 +3644,10 @@ impl super::MyApp {
                             }
                             if ui
                                 .small_button("✏")
-                                .on_hover_text("Edit or delete this reading")
+                                .on_hover_text(crate::brand::tr(
+                                    "Edit or delete this reading",
+                                    "Editar o borrar esta lectura",
+                                ))
                                 .clicked()
                             {
                                 edit_req = Some(idxs.clone());
@@ -3429,7 +3686,8 @@ impl super::MyApp {
                                 }
                             } else {
                                 let txt = if m.line.is_empty() {
-                                    RichText::new("+ add line").color(Color32::from_gray(100))
+                                    RichText::new(crate::brand::tr("+ add line", "+ agregar línea"))
+                                        .color(Color32::from_gray(100))
                                 } else {
                                     RichText::new(&m.line).strong()
                                 };
@@ -3439,9 +3697,10 @@ impl super::MyApp {
                                             .sense(Sense::click())
                                             .selectable(false),
                                     )
-                                    .on_hover_text(
+                                    .on_hover_text(crate::brand::tr(
                                         "Click = copy · double-click or Shift+click = rename",
-                                    );
+                                        "Clic = copiar · doble clic o Shift+clic = renombrar",
+                                    ));
                                 if resp.double_clicked()
                                     || (resp.clicked()
                                         && (m.line.is_empty() || ui.input(|i| i.modifiers.shift)))
@@ -3516,13 +3775,20 @@ impl super::MyApp {
                         }
                     });
                 if rows.is_empty() {
-                    ui.label(RichText::new("No readings match these filters").color(DIM));
+                    ui.label(
+                        RichText::new(crate::brand::tr(
+                            "No readings match these filters",
+                            "Ninguna lectura coincide con estos filtros",
+                        ))
+                        .color(DIM),
+                    );
                 }
             });
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!(
+                RichText::new(crate::trf!(
                     "{} row{} ({} reading{})",
+                    "{} fila{} ({} lectura{})",
                     rows.len(),
                     if rows.len() == 1 { "" } else { "s" },
                     ids.len(),
@@ -3587,7 +3853,10 @@ impl super::MyApp {
         };
         let r = ui.add(
             egui::TextEdit::singleline(&mut text)
-                .hint_text("All jobs · type to search")
+                .hint_text(crate::brand::tr(
+                    "All jobs · type to search",
+                    "Todos los trabajos · escribe para buscar",
+                ))
                 .desired_width(320.0)
                 .id(id),
         );
@@ -3619,9 +3888,11 @@ impl super::MyApp {
                         ui.set_width(400.0);
                         ui.label(
                             RichText::new(if q.trim().is_empty() {
-                                format!("{total} jobs · newest first · type a number or device")
+                                crate::trf!(
+"{total} jobs · newest first · type a number or device", "{total} trabajos · más recientes primero · escribe un número o equipo")
                             } else {
-                                format!("{} of {total} jobs match", list.len())
+                                crate::trf!(
+"{} of {total} jobs match", "{} de {total} trabajos coinciden", list.len())
                             })
                             .small()
                             .color(DIM),
@@ -3633,7 +3904,7 @@ impl super::MyApp {
                                     && ui
                                         .selectable_label(
                                             self.dib.hw.job.is_empty(),
-                                            RichText::new("All jobs").strong(),
+                                            RichText::new(crate::brand::tr("All jobs", "Todos los trabajos")).strong(),
                                         )
                                         .clicked()
                                 {
@@ -3663,7 +3934,7 @@ impl super::MyApp {
                                     }
                                 }
                                 if list.is_empty() {
-                                    ui.label(RichText::new("No jobs match").color(DIM));
+                                    ui.label(RichText::new(crate::brand::tr("No jobs match", "Ningún trabajo coincide")).color(DIM));
                                 }
                             });
                     });
@@ -3785,21 +4056,22 @@ impl super::MyApp {
         ui.horizontal(|ui| {
             if let Some(left) = super::rawlog::remaining() {
                 ui.label(
-                    RichText::new(format!("Recording the meter log… {left} s"))
+                    RichText::new(crate::trf!(
+"Recording the meter log… {left} s", "Grabando el registro del medidor… {left} s"))
                         .color(Color32::from_rgb(0xff, 0x6b, 0x6b)),
                 );
-                if ui.small_button("Stop").clicked() {
+                if ui.small_button(crate::brand::tr("Stop", "Detener")).clicked() {
                     super::rawlog::stop();
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             } else if ui
-                .add_enabled(connected, egui::Button::new("Save a 1-minute meter log"))
+                .add_enabled(connected, egui::Button::new(crate::brand::tr("Save a 1-minute meter log", "Guardar un registro del medidor de 1 minuto")))
                 .on_hover_text(
                     "Writes what the meter answers, and what RailMeter shows, to a text file \
                      in the save folder. Change the speed or range during the minute and \
                      note what the meter's screen shows, to compare.",
                 )
-                .on_disabled_hover_text("Connect to the meter first")
+                .on_disabled_hover_text(crate::brand::tr("Connect to the meter first", "Conecta el medidor primero"))
                 .clicked()
             {
                 let header = format!(
@@ -3819,13 +4091,14 @@ impl super::MyApp {
                 );
                 match super::rawlog::start(&self.job.folder_path(), &header) {
                     Ok(p) => self.dib_toast(
-                        format!(
-                            "Meter log started (1 min) · {}",
+                        crate::trf!(
+"Meter log started (1 min) · {}", "Registro del medidor iniciado (1 min) · {}",
                             p.file_name().and_then(|n| n.to_str()).unwrap_or("")
                         ),
                         now,
                     ),
-                    Err(e) => self.dib_toast(format!("⚠ Could not start the meter log: {e}"), now),
+                    Err(e) => self.dib_toast(crate::trf!(
+"⚠ Could not start the meter log: {e}", "⚠ No se pudo iniciar el registro del medidor: {e}"), now),
                 }
             }
         });
@@ -3838,8 +4111,9 @@ impl super::MyApp {
         }
         if let Some(p) = super::rawlog::take_done() {
             self.dib_toast(
-                format!(
+                crate::trf!(
                     "Meter log saved · {}",
+                    "Registro del medidor guardado · {}",
                     p.file_name().and_then(|n| n.to_str()).unwrap_or("")
                 ),
                 now,
@@ -4032,13 +4306,20 @@ impl super::MyApp {
             }
             ui.add_space(6.0);
             if b.confirm_delete {
-                ui.label(RichText::new("Delete this reading?").size(17.0).strong());
+                ui.label(
+                    RichText::new(crate::brand::tr(
+                        "Delete this reading?",
+                        "¿Borrar esta lectura?",
+                    ))
+                    .size(17.0)
+                    .strong(),
+                );
                 ui.label(
                     RichText::new(format!(
                         "{} · {}",
                         m.display_tagged(),
                         if m.line.is_empty() {
-                            "no line name"
+                            crate::brand::tr("no line name", "sin nombre de línea")
                         } else {
                             &m.line
                         }
@@ -4048,12 +4329,15 @@ impl super::MyApp {
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(egui::Button::new("Delete").fill(Color32::from_rgb(0x8a, 0x1f, 0x1f)))
+                        .add(
+                            egui::Button::new(crate::brand::tr("Delete", "Borrar"))
+                                .fill(Color32::from_rgb(0x8a, 0x1f, 0x1f)),
+                        )
                         .clicked()
                     {
                         apply = Some(history::Change::Delete);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::brand::tr("Cancel", "Cancelar")).clicked() {
                         b.confirm_delete = false;
                     }
                 });
@@ -4063,7 +4347,7 @@ impl super::MyApp {
                 .num_columns(2)
                 .spacing([10.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label("Value");
+                    ui.label(crate::brand::tr("Value", "Valor"));
                     ui.horizontal(|ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut b.value)
@@ -4074,15 +4358,15 @@ impl super::MyApp {
                         ui.label(&b.unit);
                     });
                     ui.end_row();
-                    ui.label("Line");
+                    ui.label(crate::brand::tr("Line", "Línea"));
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut b.line)
-                            .hint_text("line name…")
+                            .hint_text(crate::brand::tr("line name…", "nombre de línea…"))
                             .desired_width(240.0),
                     );
                     typed_enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.end_row();
-                    ui.label("Note");
+                    ui.label(crate::brand::tr("Note", "Nota"));
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut b.note)
                             .hint_text("optional")
@@ -4093,7 +4377,7 @@ impl super::MyApp {
                 });
             if !m.edited.is_empty() {
                 ui.label(
-                    RichText::new(format!("Edited · {}", m.edited))
+                    RichText::new(crate::trf!("Edited · {}", "Editada · {}", m.edited))
                         .small()
                         .color(DIM),
                 );
@@ -4103,17 +4387,30 @@ impl super::MyApp {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("🗑 Delete").clicked() {
+                if ui
+                    .button(crate::brand::tr("🗑 Delete", "🗑 Borrar"))
+                    .clicked()
+                {
                     b.confirm_delete = true;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new("Save").fill(BLUE_BTN)).clicked() || typed_enter {
+                    if ui
+                        .add(
+                            egui::Button::new(crate::brand::ink(
+                                RichText::new(crate::brand::tr("Save", "Guardar")),
+                                true,
+                            ))
+                            .fill(BLUE_BTN),
+                        )
+                        .clicked()
+                        || typed_enter
+                    {
                         match self.dib_edit_parse(&m, &b) {
                             Ok(c) => apply = Some(c),
                             Err(e) => b.error = e,
                         }
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::brand::tr("Cancel", "Cancelar")).clicked() {
                         close = true;
                     }
                 });
@@ -4166,7 +4463,13 @@ impl super::MyApp {
                     },
                     t.clone(),
                 ),
-                _ => return Err("Type a number, or OL".into()),
+                _ => {
+                    return Err(crate::brand::tr(
+                        "Type a number, or OL",
+                        "Escribe un número, u OL",
+                    )
+                    .into());
+                }
             }
         };
         let changed = !(value == m.value
@@ -4182,7 +4485,7 @@ impl super::MyApp {
             format!("{num_txt} {}", b.unit).trim().to_owned()
         };
         let edited = if changed && m.edited.is_empty() {
-            format!("was {}", m.display())
+            crate::trf!("was {}", "antes {}", m.display())
         } else {
             m.edited.clone()
         };
@@ -4212,7 +4515,10 @@ impl super::MyApp {
             if n == 0 {
                 self.dib_reload_marks();
                 self.dib_toast(
-                    "⚠ Could not change the reading in its file (open in Excel?)",
+                    crate::brand::tr(
+                        "⚠ Could not change the reading in its file (open in Excel?)",
+                        "⚠ No se pudo cambiar la lectura en su archivo (¿abierto en Excel?)",
+                    ),
                     now,
                 );
                 return;
@@ -4222,7 +4528,7 @@ impl super::MyApp {
         match c {
             history::Change::Delete => {
                 self.dib.marks.remove(i);
-                self.dib_toast("Reading deleted", now);
+                self.dib_toast(crate::brand::tr("Reading deleted", "Lectura borrada"), now);
             }
             history::Change::Edit {
                 value,
@@ -4237,7 +4543,10 @@ impl super::MyApp {
                 mk.line = line.clone();
                 mk.note = note.clone();
                 mk.edited = edited.clone();
-                self.dib_toast("Reading updated", now);
+                self.dib_toast(
+                    crate::brand::tr("Reading updated", "Lectura actualizada"),
+                    now,
+                );
             }
         }
     }
@@ -4263,8 +4572,8 @@ impl super::MyApp {
         egui::Modal::new(egui::Id::new("move_unsaved")).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.label(
-                RichText::new(format!(
-                    "Move {n} unsaved reading{} into {wo}?",
+                RichText::new(crate::trf!(
+"Move {n} unsaved reading{} into {wo}?", "¿Mover {n} lectura{} sin guardar a {wo}?",
                     if n == 1 { "" } else { "s" }
                 ))
                 .size(17.0)
@@ -4272,17 +4581,17 @@ impl super::MyApp {
                 .color(YELLOW),
             );
             ui.label(
-                RichText::new("They were marked with no job open. Move saves them in this job's file with their own times; Leave keeps them unsaved until you close RailMeter.")
+                RichText::new(crate::brand::tr("They were marked with no job open. Move saves them in this job's file with their own times; Leave keeps them unsaved until you close RailMeter.", "Se marcaron sin un trabajo abierto. Mover las guarda en el archivo de este trabajo con sus propias horas; Dejar las mantiene sin guardar hasta que cierres el programa."))
                     .small()
                     .color(DIM),
             );
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // no Enter here: the Enter that finished typing the job would answer it
-                if ui.add(egui::Button::new("Move").fill(BLUE_BTN)).clicked() {
+                if ui.add(egui::Button::new(crate::brand::ink(RichText::new(crate::brand::tr("Move", "Mover")), true)).fill(BLUE_BTN)).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Leave").clicked() {
+                if ui.button(crate::brand::tr("Leave", "Dejar")).clicked() {
                     answer = Some(false);
                 }
             });
@@ -4329,7 +4638,13 @@ impl super::MyApp {
             .collect();
         let n = recs.len();
         if let Err(e) = self.job_ui.recorder.add_rows(&path, recs) {
-            self.dib_toast(format!("⚠ Could not move the readings: {e}"), now);
+            self.dib_toast(
+                crate::trf!(
+                    "⚠ Could not move the readings: {e}",
+                    "⚠ No se pudieron mover las lecturas: {e}"
+                ),
+                now,
+            );
             return;
         }
         self.dib.marks_gen += 1;
@@ -4341,8 +4656,9 @@ impl super::MyApp {
         }
         self.job_ui.saved = false;
         self.dib_toast(
-            format!(
+            crate::trf!(
                 "Moved {n} reading{} into {wo}",
+                "Movidas {n} lectura{} a {wo}",
                 if n == 1 { "" } else { "s" }
             ),
             now,

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use chrono::{Datelike, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 
-pub const WO_PREFIX: &str = "BMP-WO-";
+pub const WO_PREFIX: &str = crate::brand::WO_PREFIX;
 pub const WO_DIGITS: usize = 6;
 
 /// Persistent job settings and the job that is open now.
@@ -87,8 +87,8 @@ impl Default for JobSettings {
             rows_per_page: 10,
             wo_prefix: WO_PREFIX.to_owned(),
             wo_digits: WO_DIGITS,
-            report_lang: "en".to_owned(),
-            report_shop: "Dibary Belmopan · Repair Lab".to_owned(),
+            report_lang: crate::brand::REPORT_LANG.to_owned(),
+            report_shop: crate::brand::REPORT_SHOP.to_owned(),
             report_when: 0,
             net_copy: false,
             net_folder: String::new(),
@@ -118,7 +118,7 @@ pub fn default_folder() -> PathBuf {
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join("Documents").join("RustyMeter")
+    home.join("Documents").join(crate::brand::DOCS_DIR)
 }
 
 /// "7307" -> "BMP-WO-007307"; "bmp-wo-7307" -> "BMP-WO-007307".
