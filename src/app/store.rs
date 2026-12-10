@@ -120,6 +120,10 @@ fn read_csv(path: &Path) -> Vec<Rec> {
 fn try_read_xlsx(path: &Path) -> io::Result<Vec<Rec>> {
     use calamine::{Data, DataType, Reader, open_workbook_auto};
     let mut out = Vec::new();
+    // A file we can't open (held by antivirus or a sync tool, no permission)
+    // is an I/O error, not a broken file: report its real kind so the caller
+    // doesn't set a good file aside as unreadable.
+    std::fs::File::open(path)?;
     let mut wb = open_workbook_auto(path).map_err(|e| {
         if !path.exists() {
             io::Error::new(io::ErrorKind::NotFound, e.to_string())

@@ -161,6 +161,8 @@ pub struct GraphState {
     pub want_png: Option<Rect>,
     /// Mouse-wheel travel not yet turned into a zoom step (one notch = one step).
     wheel: f32,
+    /// A longer jump between points is a gap (no line drawn across it).
+    pub gap_secs: f64,
 }
 
 impl Default for GraphState {
@@ -177,6 +179,7 @@ impl Default for GraphState {
             pan_from: None,
             wheel: 0.0,
             want_png: None,
+            gap_secs: 1.0,
         }
     }
 }
@@ -430,7 +433,7 @@ impl GraphState {
         // with a straight line that shows values that were never measured
         let mut start = 0;
         for i in 1..=visible.len() {
-            let gap = i == visible.len() || visible[i].0 - visible[i - 1].0 > 1.0;
+            let gap = i == visible.len() || visible[i].0 - visible[i - 1].0 > self.gap_secs;
             if !gap {
                 continue;
             }

@@ -181,6 +181,8 @@ pub struct Heat {
     /// after this, so a tool that starts hot (cooling down to the target) does
     /// not report an instant "reached" and a bogus overshoot from its start temp.
     pub below_seen: bool,
+    /// Time of the last usable reading (probe on the tip).
+    pub last_ok: Option<f64>,
 }
 
 impl Heat {
@@ -193,6 +195,12 @@ impl Heat {
         if !usable_temp(t) {
             return;
         }
+        // probe lifted for a while: "stable" starts counting again
+        if self.last_ok.is_some_and(|l| now - l > 2.0) {
+            self.stable_since = None;
+            self.stable_at = None;
+        }
+        self.last_ok = Some(now);
         if t < self.set - tol {
             self.below_seen = true;
         }
@@ -259,8 +267,15 @@ impl super::MyApp {
             let f = self.job.folder_path();
             self.dib.cal.tools = load_tools(&f);
             self.dib.cal.loaded = true;
-            if self.dib.cal.selected.is_none() {
+            let sel = self.dib.cal.selected;
+            if sel.is_none() || !self.dib.cal.tools.iter().any(|t| Some(t.id) == sel) {
                 self.dib.cal.selected = self.dib.cal.tools.first().map(|t| t.id);
+            }
+            if self.dib.cal.selected != sel {
+                // another tool (new folder): its points must not carry over
+                self.dib.cal.points.clear();
+                self.dib.cal.heat = None;
+                self.dib.cal.set = None;
             }
         }
     }
@@ -704,7 +719,8 @@ impl super::MyApp {
             let p = ui.painter();
             p.rect_filled(rect, 4.0, Color32::from_rgb(0x14, 0x14, 0x14));
             let vals: Vec<f64> = tool.sessions.iter().map(|s| s.avg_diff()).collect();
-            let m = vals.iter().fold(tool.tol, |a, v| a.max(v.abs())) * 1.2;
+            // never 0 (tolerance 0 in a hand-edited file): no NaN in the chart
+            let m = (vals.iter().fold(tool.tol, |a, v| a.max(v.abs())) * 1.2).max(0.1);
             let y = |v: f64| rect.center().y - (v / m) as f32 * (rect.height() / 2.0 - 6.0);
             for band in [tool.tol, -tool.tol] {
                 p.line_segment(
@@ -750,7 +766,7 @@ impl super::MyApp {
         }
         egui::ScrollArea::vertical()
             .id_salt("cal_hist")
-            .max_height(ui.available_height() - 4.0)
+            .max_height((ui.available_height() - 4.0).max(120.0))
             .show(ui, |ui| {
                 for s in tool.sessions.iter().rev() {
                     ui.horizontal(|ui| {

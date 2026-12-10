@@ -146,6 +146,10 @@ pub struct DibUi {
     pub recent_at: f64,
     /// Recent jobs shown under History (folded to one line by default).
     pub recent_open: bool,
+    /// `logic` ran without a `ui` pass after it: the window is hidden.
+    pub logic_only: bool,
+    /// egui time and wall clock at the last shown frame.
+    pub clock_anchor: Option<(f64, std::time::Instant)>,
     pub init_done: bool,
     pub resume_prompt: bool,
     /// A job was opened while unsaved marks exist: ask to move them into it.
@@ -237,6 +241,8 @@ impl Default for DibUi {
             recent: Vec::new(),
             recent_at: -100.0,
             recent_open: false,
+            logic_only: false,
+            clock_anchor: None,
             init_done: false,
             resume_prompt: false,
             move_ask: false,
@@ -714,6 +720,8 @@ impl super::MyApp {
             return;
         }
         let every = (self.graph_update_interval_ms.max(20) as f64) / 1000.0;
+        // slow update intervals: points further apart are not a gap
+        self.dib.graph.gap_secs = (every * 2.5).max(1.0);
         if now - self.dib.last_trace < every * 0.95 {
             return;
         }
@@ -1067,18 +1075,26 @@ impl super::MyApp {
                                     )
                                     .extend(),
                                 );
-                                ui.label(RichText::new(unit).color(CYAN).font(FontId::new(
-                                    18.0,
-                                    FontFamily::Name("B612Mono-Bold".into()),
-                                )));
-                                if diode {
-                                    ui.label(
-                                        RichText::new(self.dib_diode_type().to_uppercase())
-                                            .size(11.0)
-                                            .strong()
-                                            .color(CYAN),
-                                    );
-                                }
+                                // unit and diode type share a row, so the display
+                                // keeps one height in every mode
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(RichText::new(unit).color(CYAN).font(
+                                            FontId::new(
+                                                18.0,
+                                                FontFamily::Name("B612Mono-Bold".into()),
+                                            ),
+                                        ));
+                                        if diode {
+                                            ui.label(
+                                                RichText::new(self.dib_diode_type().to_uppercase())
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(CYAN),
+                                            );
+                                        }
+                                    });
+                                });
                             });
                         });
                     });
@@ -1151,6 +1167,9 @@ impl super::MyApp {
         });
         let temp = self.metermode == MeterMode::Temp;
         let mut scale_set: Option<bool> = None;
+        // Range and Auto-scale share a row only when they fit (the Temp
+        // column is narrower)
+        let share = ui.available_width() >= 330.0;
         if let Some(rangecmd) = &self.rangecmd {
             let mut idx = self.curr_range;
             let n = rangecmd.len();
@@ -1165,10 +1184,12 @@ impl super::MyApp {
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // Auto-scale shares the Range row (more room for History)
-                    scale_changed = ui
-                        .checkbox(&mut auto_scale, "Auto-scale units")
-                        .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
-                        .changed();
+                    if share {
+                        scale_changed = ui
+                            .checkbox(&mut auto_scale, "Auto-scale units")
+                            .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+                            .changed();
+                    }
                     egui::ComboBox::from_id_salt("dib_range")
                         .selected_text(names.get(idx).copied().unwrap_or("auto"))
                         .width(110.0)
@@ -1192,7 +1213,38 @@ impl super::MyApp {
                 self.queue_scpi(cmd, true);
             }
         }
-        if matches!(self.metermode, MeterMode::Cont | MeterMode::Diod) {
+        let beep_mode = matches!(self.metermode, MeterMode::Cont | MeterMode::Diod);
+        if beep_mode && self.rangecmd.is_none() {
+            // one row: Beeper left, Auto-scale right
+            let mut beeper = self.beeper_enabled;
+            let mut auto_scale = self.auto_scale_units(&self.metermode);
+            let (mut b_changed, mut s_changed) = (false, false);
+            ui.horizontal(|ui| {
+                b_changed = ui.checkbox(&mut beeper, "Beeper").changed();
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    s_changed = ui
+                        .checkbox(&mut auto_scale, "Auto-scale units")
+                        .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+                        .changed();
+                });
+            });
+            if b_changed {
+                self.beeper_enabled = beeper;
+                self.queue_scpi(
+                    if beeper {
+                        "SYST:BEEP:STATe ON\n"
+                    } else {
+                        "SYST:BEEP:STATe OFF\n"
+                    },
+                    true,
+                );
+            }
+            if s_changed {
+                self.set_auto_scale_units(self.metermode, auto_scale);
+            }
+            return;
+        }
+        if beep_mode {
             let mut beeper = self.beeper_enabled;
             if ui.checkbox(&mut beeper, "Beeper").changed() {
                 self.beeper_enabled = beeper;
@@ -1209,7 +1261,7 @@ impl super::MyApp {
         if let Some(on) = scale_set {
             self.set_auto_scale_units(self.metermode, on);
         }
-        if self.rangecmd.is_none() {
+        if self.rangecmd.is_none() || !share {
             let mut auto_scale = self.auto_scale_units(&self.metermode);
             if ui
                 .checkbox(&mut auto_scale, "Auto-scale units")
@@ -1437,8 +1489,21 @@ impl super::MyApp {
     /// Left column (all modes but Temp): display, switches, Mark and History,
     /// with Recent jobs folded into one line at the bottom.
     fn dib_left_history(&mut self, ui: &mut egui::Ui, now: f64) {
+        // Short window (laptop at 150 %): smaller display and a History of a
+        // few rows, and the column scrolls, so nothing ends up out of reach.
+        if ui.available_height() < 560.0 {
+            egui::ScrollArea::vertical()
+                .id_salt("left_hist_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.dib_left_history_in(ui, now, true));
+        } else {
+            self.dib_left_history_in(ui, now, false);
+        }
+    }
+
+    fn dib_left_history_in(&mut self, ui: &mut egui::Ui, now: f64, short: bool) {
         ui.add_space(8.0);
-        self.dib_lcd(ui, 72.0);
+        self.dib_lcd(ui, if short { 60.0 } else { 72.0 });
         ui.add_space(8.0);
         self.dib_mode_buttons(ui, true);
         ui.add_space(6.0);
@@ -1452,7 +1517,12 @@ impl super::MyApp {
         } else {
             34.0
         };
-        let hist_h = (ui.available_height() - recent_h - 8.0).max(120.0);
+        let hist_h = if short {
+            // header + 3 readable rows + pager
+            232.0
+        } else {
+            (ui.available_height() - recent_h - 8.0).max(232.0)
+        };
         let rpp = self.job.rows_per_page.clamp(5, 20);
         ui.allocate_ui(Vec2::new(ui.available_width(), hist_h), |ui| {
             self.dib_history_panel(ui, now, rpp);
@@ -1868,12 +1938,21 @@ impl super::MyApp {
                             Color32::from_gray(235)
                         };
                         let size_name = (row_h * 0.30).clamp(12.0, 15.0);
-                        let g = ui.painter().layout(
+                        // one line, cut with … when it doesn't fit (a wrapped
+                        // name ran into the next row in the narrow column)
+                        let mut job = egui::text::LayoutJob::simple(
                             line_txt,
                             FontId::proportional(size_name),
                             col,
                             name_rect.width(),
                         );
+                        job.wrap = egui::text::TextWrapping {
+                            max_width: name_rect.width(),
+                            max_rows: 1,
+                            break_anywhere: true,
+                            overflow_character: Some('…'),
+                        };
+                        let g = ui.painter().layout_job(job);
                         let ty = rr.center().y - (g.size().y + 12.0) / 2.0;
                         ui.painter().galley(egui::pos2(x, ty), g.clone(), col);
                         let when =
@@ -1900,7 +1979,8 @@ impl super::MyApp {
                         .map(|(_, t)| *t)
                         .collect();
                         let when = format!("{when}{tags}");
-                        ui.painter().text(
+                        // kept inside the name area (it ran over the values)
+                        ui.painter().with_clip_rect(name_rect).text(
                             egui::pos2(x, ty + g.size().y + 1.0),
                             egui::Align2::LEFT_TOP,
                             when,
@@ -2135,7 +2215,18 @@ impl super::MyApp {
                 {
                     self.dib.hist_page += 1;
                 }
+                // narrow column: "page / pages" instead of page buttons, so
+                // they never run over "Open history"
+                let narrow = ui.available_width() < 300.0;
+                if narrow {
+                    ui.label(
+                        RichText::new(format!("{} / {}", self.dib.hist_page + 1, pages)).color(DIM),
+                    );
+                }
                 for p in (0..pages).rev() {
+                    if narrow {
+                        break;
+                    }
                     if pages > 7
                         && p != 0
                         && p != pages - 1
@@ -2244,7 +2335,11 @@ impl super::MyApp {
     fn dib_right(&mut self, ui: &mut egui::Ui, now: f64) {
         ui.add_space(8.0);
         if self.metermode == MeterMode::Temp {
-            self.cal_panel(ui, now);
+            // scrolls on short screens so Save calibration stays reachable
+            egui::ScrollArea::vertical()
+                .id_salt("cal_panel_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.cal_panel(ui, now));
             return;
         }
         self.dib_mark_row(ui, now, false);
@@ -2914,7 +3009,12 @@ impl super::MyApp {
                     ui.horizontal(|ui| {
                         ui.label("Work order prefix");
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut self.job.wo_prefix).desired_width(110.0));
+                            let r = ui.add(egui::TextEdit::singleline(&mut self.job.wo_prefix).desired_width(110.0))
+                                .on_hover_text("Letters, numbers and - only (they become part of the file names)");
+                            if r.changed() {
+                                // other characters break the file names (WO. / WO# / spaces)
+                                self.job.wo_prefix.retain(|c| c.is_ascii_alphanumeric() || c == '-');
+                            }
                         });
                     });
                     let digits = &mut self.job.wo_digits;
@@ -4056,7 +4156,16 @@ impl super::MyApp {
             (9.9e37, String::new())
         } else {
             match t.parse::<f64>() {
-                Ok(n) if n.is_finite() => (n * b.factor, t.clone()),
+                // divide for small factors: 9 * 1e-3 = 0.009000000000000001,
+                // 9 / 1000 = 0.009
+                Ok(n) if n.is_finite() => (
+                    if b.factor > 0.0 && b.factor < 1.0 {
+                        n / (1.0 / b.factor).round()
+                    } else {
+                        n * b.factor
+                    },
+                    t.clone(),
+                ),
                 _ => return Err("Type a number, or OL".into()),
             }
         };

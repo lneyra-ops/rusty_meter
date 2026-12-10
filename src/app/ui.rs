@@ -996,8 +996,67 @@ impl super::MyApp {
     }
 
     /// Called each time the UI needs repainting, which may be many times per second.
+    /// Take the readings the meter task sent (only the newest counts).
+    /// `now`: egui time, or the stand-in clock while the window is hidden.
+    pub(super) fn drain_serial(&mut self, now: f64) {
+        let mut got_new = false;
+        if let Some(ref mut rx) = self.serial_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(Some(meas)) => {
+                        self.curr_meas = meas;
+                        self.last_sample_time = now;
+                        got_new = true;
+                        self.got_reading = true;
+                    }
+                    Ok(None) => {}
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        self.meter_lost = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if got_new && super::rawlog::active() {
+            let (v, u) = self.lcd_text();
+            super::rawlog::note("shown", &format!("{} {u}", v.trim()));
+        }
+    }
+
+    /// The window is minimized (or covered): eframe then calls only `logic`,
+    /// never `ui`. Keep reading the meter, keep recording to the job file and
+    /// handle a close from the taskbar, so nothing is missed while hidden.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn logic_hidden(&mut self, ctx: &egui::Context) {
+        let hidden = std::mem::replace(&mut self.dib.logic_only, true);
+        if !hidden {
+            return; // a normal frame follows: ui() does the work
+        }
+        // egui's clock stands still while hidden: continue it from the last
+        // shown frame with the wall clock
+        let now = match self.dib.clock_anchor {
+            Some((t, at)) => t + at.elapsed().as_secs_f64(),
+            None => return,
+        };
+        if self.connection_type != super::ConnectionType::Victor86bcdSerial {
+            self.drain_serial(now);
+        }
+        self.flush_cmd_backlog();
+        self.job_record_tick(now);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.app_close_requested(ctx);
+        }
+        self.app_close_tick(ctx, now);
+        ctx.request_repaint_after(std::time::Duration::from_millis(
+            std::cmp::min(self.graph_update_interval_ms, self.poll_interval_ms).max(50),
+        ));
+    }
+
     pub fn update(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame_log();
+        self.dib.logic_only = false;
+        self.dib.clock_anchor = Some((ui.ctx().input(|i| i.time), std::time::Instant::now()));
         let is_web = cfg!(target_arch = "wasm32");
         let mut connect_now = false;
 
@@ -1098,31 +1157,9 @@ impl super::MyApp {
         let poll_serial_rx = true;
 
         if poll_serial_rx {
-            let mut got_new = false;
-            if let Some(ref mut rx) = self.serial_rx {
-                loop {
-                    match rx.try_recv() {
-                        Ok(Some(meas)) => {
-                            self.curr_meas = meas;
-                            self.last_sample_time = ui.ctx().input(|i| i.time);
-                            got_new = true;
-                            self.got_reading = true;
-                        }
-                        Ok(None) => {}
-                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                            self.meter_lost = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if got_new && super::rawlog::active() {
-                let (v, u) = self.lcd_text();
-                super::rawlog::note("shown", &format!("{} {u}", v.trim()));
-            }
+            let now = ui.ctx().input(|i| i.time);
+            self.drain_serial(now);
         }
-
         self.flush_cmd_backlog();
 
         // The meter task ended by itself: cable pulled, meter off or not answering.
@@ -1586,6 +1623,13 @@ impl super::MyApp {
 impl eframe::App for super::MyApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.save(storage);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.logic_hidden(ctx);
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

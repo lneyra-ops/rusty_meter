@@ -354,7 +354,11 @@ fn save_rows(path: &Path, rows: &[Rec], saved: usize) -> SaveResult {
 
 /// Set when the last background save of a closed file has finished.
 #[derive(Clone, Default)]
-pub struct SaveDone(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+pub struct SaveDone(
+    std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    /// Set when the last save failed completely (file and part2).
+    std::sync::Arc<std::sync::Mutex<Option<String>>>,
+);
 
 /// Sets its flag when dropped, so a save thread that panics still sets it
 /// (nothing waits forever).
@@ -371,6 +375,9 @@ impl SaveDone {
         let (m, c) = &*self.0;
         *m.lock().unwrap_or_else(|e| e.into_inner()) = true;
         c.notify_all();
+    }
+    fn has_error(&self) -> bool {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
     pub fn is_done(&self) -> bool {
         *self.0.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -403,14 +410,32 @@ impl Recorder {
             return Ok(());
         }
         // reopened right after closing: let its last save finish first
-        self.closing.retain(|(_, d)| !d.is_done());
+        self.closing.retain(|(_, d)| !d.is_done() || d.has_error());
         if let Some((_, d)) = self.closing.iter().find(|(p, _)| p == path) {
             d.wait();
         }
-        self.close();
-        let mut rows = if path.exists() {
+        // the file open before: save it in the background (don't wait for it
+        // or for earlier saves of other files on the UI thread)
+        if self.path.is_some() {
+            self.close_background();
+        }
+        // only "not there" means a new file: any other error (a network share
+        // that dropped for a moment) must not start an empty file over it
+        let exists = match path.try_exists() {
+            Ok(b) => b,
+            Err(e) => {
+                self.last_error = Some(format!("Can't reach the file: {e}"));
+                return Err(e);
+            }
+        };
+        let mut rows = if exists {
             match super::store::try_read_file(path) {
                 Ok(r) => r,
+                Err(e) if e.kind() != io::ErrorKind::InvalidData => {
+                    // held by another program for a moment: try again later
+                    self.last_error = Some(format!("Can't open the file: {e}"));
+                    return Err(e);
+                }
                 Err(e) => {
                     // never overwrite a file we could not read: move it aside
                     self.quarantine(path, &e);
@@ -495,12 +520,10 @@ impl Recorder {
             self.dirty_at = Some(now.checked_sub(SAVE_EVERY).unwrap_or(now));
         }
         self.tick();
-        match &self.last_error {
-            Some(e) if self.saved_part2 == 0 && self.saved < self.rows.len() => {
-                Err(io::Error::other(e.clone()))
-            }
-            _ => Ok(()),
-        }
+        // The row is in memory now and every later save (or the part2
+        // fallback) includes it: a problem with the file is shown by
+        // `last_error`, it doesn't make this row "unsaved".
+        Ok(())
     }
 
     /// Call often: finishes a background save and starts the next one when due.
@@ -659,7 +682,7 @@ impl Recorder {
             done.set();
             return done;
         };
-        self.closing.retain(|(_, d)| !d.is_done());
+        self.closing.retain(|(_, d)| !d.is_done() || d.has_error());
         self.closing.push((path.clone(), done.clone()));
         let flag = SetOnDrop(done.clone());
         std::thread::spawn(move || {
@@ -684,8 +707,20 @@ impl Recorder {
                     log::warn!(
                         "could not save {} on close: {:?}",
                         path.display(),
-                        r.res.err()
+                        r.res.as_ref().err()
                     );
+                    // neither the file nor its part2 could be written: tell
+                    // the user (the rows are lost otherwise without a word)
+                    if !matches!(r.part2, Some(Ok(_))) {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        *_flag.0.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
+                            "⚠ Could not save the last readings of {name}: {}",
+                            r.res.err().map(|e| e.to_string()).unwrap_or_default()
+                        ));
+                    }
                 }
             }
             if ok && part2 {
@@ -718,6 +753,15 @@ impl Recorder {
             save_rows(&path, &rows, saved)
         }));
         done
+    }
+
+    /// Messages of closed files whose last save failed (taken once).
+    pub fn take_close_errors(&mut self) -> Vec<String> {
+        self.closing
+            .iter()
+            .filter(|(_, d)| d.is_done())
+            .filter_map(|(_, d)| d.1.lock().unwrap_or_else(|e| e.into_inner()).take())
+            .collect::<Vec<_>>()
     }
 
     /// A file is open for recording.
@@ -1205,6 +1249,28 @@ mod tests {
         rec.write(&path, &row).unwrap();
         rec.close();
         assert_eq!(super::super::store::read_file(&path).len(), 301);
+    }
+
+    #[test]
+    fn mark_after_unreadable_file_is_not_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-4_2026-12-10.xlsx");
+        std::fs::write(&path, b"not an xlsx at all").unwrap();
+        let mut rec = Recorder::default();
+        let row = Row {
+            kind: "mark",
+            ..Default::default()
+        };
+        // the broken file is set aside and the mark still counts as saved
+        assert!(rec.write(&path, &row).is_ok());
+        assert!(rec.last_error.is_some());
+        rec.close();
+        assert_eq!(super::super::store::read_file(&path).len(), 1);
+        let aside = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".unreadable-"));
+        assert!(aside, "the unreadable file is kept");
     }
 
     #[test]

@@ -889,6 +889,10 @@ impl super::MyApp {
         let err_slot = self.dib.net_err.clone();
         let handle = std::thread::spawn(move || {
             saved.wait();
+            // one report at a time: two (Save twice, switch then Save) would
+            // write the same temporary files and could mix them
+            static REPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one = REPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let inp = super::report::ReportInput {
                 folder: &folder,
                 wo: &wo,
@@ -950,6 +954,9 @@ impl super::MyApp {
             }
         }
         self.dib.net_threads.retain(|h| !h.is_finished());
+        if let Some(msg) = self.job_ui.recorder.take_close_errors().pop() {
+            self.dib.toast_pending = Some(msg);
+        }
     }
 }
 
