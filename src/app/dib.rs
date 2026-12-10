@@ -144,6 +144,8 @@ pub struct DibUi {
     pub hw: HistWin,
     pub recent: Vec<JobInfo>,
     pub recent_at: f64,
+    /// Recent jobs shown under History (folded to one line by default).
+    pub recent_open: bool,
     pub init_done: bool,
     pub resume_prompt: bool,
     /// A job was opened while unsaved marks exist: ask to move them into it.
@@ -234,6 +236,7 @@ impl Default for DibUi {
             },
             recent: Vec::new(),
             recent_at: -100.0,
+            recent_open: false,
             init_done: false,
             resume_prompt: false,
             move_ask: false,
@@ -1147,20 +1150,28 @@ impl super::MyApp {
             });
         });
         let temp = self.metermode == MeterMode::Temp;
+        let mut scale_set: Option<bool> = None;
         if let Some(rangecmd) = &self.rangecmd {
             let mut idx = self.curr_range;
             let n = rangecmd.len();
             let names: Vec<&str> = (0..n).map(|i| rangecmd.get_opt(i).0).collect();
             let mut changed = false;
+            let mut auto_scale = self.auto_scale_units(&self.metermode);
+            let mut scale_changed = false;
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if temp { "Sensor" } else { "Range" })
                         .color(Color32::from_gray(200)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Auto-scale shares the Range row (more room for History)
+                    scale_changed = ui
+                        .checkbox(&mut auto_scale, "Auto-scale units")
+                        .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+                        .changed();
                     egui::ComboBox::from_id_salt("dib_range")
                         .selected_text(names.get(idx).copied().unwrap_or("auto"))
-                        .width(150.0)
+                        .width(110.0)
                         .show_ui(ui, |ui| {
                             for (i, nm) in names.iter().enumerate() {
                                 if ui.selectable_value(&mut idx, i, *nm).clicked() {
@@ -1170,6 +1181,9 @@ impl super::MyApp {
                         });
                 });
             });
+            if scale_changed {
+                scale_set = Some(auto_scale);
+            }
             if changed {
                 self.curr_range = idx;
                 self.meter_auto_range = idx == 0 && !temp;
@@ -1192,13 +1206,18 @@ impl super::MyApp {
                 );
             }
         }
-        let mut auto_scale = self.auto_scale_units(&self.metermode);
-        if ui
-            .checkbox(&mut auto_scale, "Auto-scale units")
-            .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
-            .changed()
-        {
-            self.set_auto_scale_units(self.metermode, auto_scale);
+        if let Some(on) = scale_set {
+            self.set_auto_scale_units(self.metermode, on);
+        }
+        if self.rangecmd.is_none() {
+            let mut auto_scale = self.auto_scale_units(&self.metermode);
+            if ui
+                .checkbox(&mut auto_scale, "Auto-scale units")
+                .on_hover_text("Show mV / kΩ instead of V / Ω when it reads better")
+                .changed()
+            {
+                self.set_auto_scale_units(self.metermode, auto_scale);
+            }
         }
     }
 
@@ -1221,6 +1240,65 @@ impl super::MyApp {
     }
 
     fn dib_recent_jobs(&mut self, ui: &mut egui::Ui, now: f64) {
+        self.dib_recent_jobs_list(ui, now, true);
+    }
+
+    /// One line under History: tap to show the recent jobs.
+    fn dib_recent_line(&mut self, ui: &mut egui::Ui, now: f64) {
+        let open = self.dib.recent_open;
+        let cur = if self.job.wo.is_empty() {
+            String::new()
+        } else {
+            format!("{} · open now", self.job.wo)
+        };
+        let r = egui::Frame::new()
+            .stroke(Stroke::new(1.0, Color32::from_gray(48)))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "RECENT JOBS · {}",
+                                if open { "hide" } else { "show" }
+                            ))
+                            .size(10.5)
+                            .color(Color32::from_gray(150)),
+                        )
+                        .selectable(false),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(cur).size(12.0).color(YELLOW))
+                                .selectable(false)
+                                .truncate(),
+                        );
+                    });
+                });
+            });
+        if ui
+            .interact(r.response.rect, ui.id().with("recent_line"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if open {
+                "Hide recent jobs"
+            } else {
+                "Show recent jobs"
+            })
+            .clicked()
+        {
+            self.dib.recent_open = !open;
+        }
+        if self.dib.recent_open {
+            ui.add_space(4.0);
+            ui.allocate_ui(Vec2::new(ui.available_width(), 190.0), |ui| {
+                self.dib_recent_jobs_list(ui, now, false);
+            });
+        }
+    }
+
+    fn dib_recent_jobs_list(&mut self, ui: &mut egui::Ui, now: f64, header: bool) {
         self.dib_refresh_recent(now);
         let mut list: Vec<JobInfo> = self.dib.recent.iter().take(10).cloned().collect();
         if !self.job.wo.is_empty() && !list.iter().any(|j| j.wo == self.job.wo) {
@@ -1236,20 +1314,22 @@ impl super::MyApp {
             );
             list.truncate(10);
         }
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("RECENT JOBS")
-                    .size(10.5)
-                    .color(Color32::from_gray(120)),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if header {
+            ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("last {}", list.len()))
+                    RichText::new("RECENT JOBS")
                         .size(10.5)
-                        .color(Color32::from_gray(110)),
+                        .color(Color32::from_gray(120)),
                 );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("last {}", list.len()))
+                            .size(10.5)
+                            .color(Color32::from_gray(110)),
+                    );
+                });
             });
-        });
+        }
         let mut pick = None;
         egui::ScrollArea::vertical()
             .id_salt("recent_jobs")
@@ -1354,6 +1434,33 @@ impl super::MyApp {
         }
     }
 
+    /// Left column (all modes but Temp): display, switches, Mark and History,
+    /// with Recent jobs folded into one line at the bottom.
+    fn dib_left_history(&mut self, ui: &mut egui::Ui, now: f64) {
+        ui.add_space(8.0);
+        self.dib_lcd(ui, 72.0);
+        ui.add_space(8.0);
+        self.dib_mode_buttons(ui, true);
+        ui.add_space(6.0);
+        self.dib_meter_section(ui);
+        ui.add_space(4.0);
+        ui.separator();
+        self.dib_mark_row(ui, now, true);
+        ui.add_space(6.0);
+        let recent_h = if self.dib.recent_open {
+            34.0 + 194.0
+        } else {
+            34.0
+        };
+        let hist_h = (ui.available_height() - recent_h - 8.0).max(120.0);
+        let rpp = self.job.rows_per_page.clamp(5, 20);
+        ui.allocate_ui(Vec2::new(ui.available_width(), hist_h), |ui| {
+            self.dib_history_panel(ui, now, rpp);
+        });
+        ui.add_space(6.0);
+        self.dib_recent_line(ui, now);
+    }
+
     fn dib_left(&mut self, ui: &mut egui::Ui, now: f64) {
         ui.add_space(8.0);
         self.dib_lcd(ui, 92.0);
@@ -1370,10 +1477,12 @@ impl super::MyApp {
         }
     }
 
-    fn dib_mark_row(&mut self, ui: &mut egui::Ui, now: f64) {
+    /// `auto_beside`: the Auto box sits right of Mark (left column) instead
+    /// of under it.
+    fn dib_mark_row(&mut self, ui: &mut egui::Ui, now: f64, auto_beside: bool) {
         let mut do_mark = false;
         ui.horizontal(|ui| {
-            let w = (ui.available_width() - 70.0) / 2.0;
+            let w = (ui.available_width() - if auto_beside { 132.0 } else { 70.0 }) / 2.0;
             ui.vertical(|ui| {
                 ui.label(RichText::new("Line you are probing").size(10.5).color(DIM));
                 let r = ui.add(
@@ -1411,16 +1520,28 @@ impl super::MyApp {
                 {
                     do_mark = true;
                 }
-                ui.checkbox(&mut self.job.auto_mark, RichText::new("Auto").size(11.0))
-                    .on_hover_text(
-                        "Save a reading by itself once it holds steady (~1 s), with a sound. \
-                         Lift the probes before the next point.",
-                    );
+                if !auto_beside {
+                    self.dib_auto_box(ui);
+                }
             });
+            if auto_beside {
+                ui.vertical(|ui| {
+                    ui.add_space(18.0);
+                    self.dib_auto_box(ui);
+                });
+            }
         });
         if do_mark {
             self.dib_mark(now);
         }
+    }
+
+    fn dib_auto_box(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.job.auto_mark, RichText::new("Auto").size(11.0))
+            .on_hover_text(
+                "Save a reading by itself once it holds steady (~1 s), with a sound. \
+                 Lift the probes before the next point.",
+            );
     }
 
     /// Indexes of marks for the History list beside the graph.
@@ -2126,7 +2247,7 @@ impl super::MyApp {
             self.cal_panel(ui, now);
             return;
         }
-        self.dib_mark_row(ui, now);
+        self.dib_mark_row(ui, now, false);
         ui.add_space(6.0);
         let rpp = self.job.rows_per_page.clamp(5, 20);
         self.dib_history_panel(ui, now, rpp);
@@ -2516,20 +2637,32 @@ impl super::MyApp {
             } else {
                 // side columns shrink a little on narrow screens so the graph keeps room
                 let w = ui.available_width();
-                let left_w = (w * 0.24).clamp(300.0, 372.0);
-                let right_w = (w * 0.30).clamp(370.0, 452.0);
-                egui::Panel::left("dib_left")
-                    .exact_size(left_w)
-                    .resizable(false)
-                    .show(ui, |ui| {
-                        self.dib_left(ui, now);
-                    });
-                egui::Panel::right("dib_right")
-                    .exact_size(right_w)
-                    .resizable(false)
-                    .show(ui, |ui| {
-                        self.dib_right(ui, now);
-                    });
+                if self.metermode == MeterMode::Temp {
+                    // Temperature calibration keeps its two side columns
+                    let left_w = (w * 0.24).clamp(300.0, 372.0);
+                    let right_w = (w * 0.30).clamp(370.0, 452.0);
+                    egui::Panel::left("dib_left")
+                        .exact_size(left_w)
+                        .resizable(false)
+                        .show(ui, |ui| {
+                            self.dib_left(ui, now);
+                        });
+                    egui::Panel::right("dib_right")
+                        .exact_size(right_w)
+                        .resizable(false)
+                        .show(ui, |ui| {
+                            self.dib_right(ui, now);
+                        });
+                } else {
+                    // History under the switches; the graph gets the rest
+                    let left_w = (w * 0.28).clamp(360.0, 460.0);
+                    egui::Panel::left("dib_left_hist")
+                        .exact_size(left_w)
+                        .resizable(false)
+                        .show(ui, |ui| {
+                            self.dib_left_history(ui, now);
+                        });
+                }
                 egui::CentralPanel::default().show(ui, |ui| {
                     self.dib_center(ui, now, false, false);
                 });
@@ -2581,7 +2714,7 @@ impl super::MyApp {
             ui.label(RichText::new("Temperature calibration is in the full window.").color(DIM));
             return;
         }
-        self.dib_mark_row(ui, now);
+        self.dib_mark_row(ui, now, false);
         ui.add_space(4.0);
         let rpp = self.job.rows_per_page.clamp(5, 20);
         self.dib_history_panel(ui, now, rpp);
