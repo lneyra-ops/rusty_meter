@@ -320,6 +320,8 @@ pub struct Recorder {
     worker: Option<std::thread::JoinHandle<SaveResult>>,
     /// Files closed while their last save still runs in the background.
     closing: Vec<(PathBuf, SaveDone)>,
+    /// The open file exists but couldn't be read: rows go to part2 only.
+    main_unread: bool,
     pub last_error: Option<String>,
     /// Time of the last row written (as saved in the file).
     pub last_written: Option<(chrono::NaiveDateTime, String)>,
@@ -339,8 +341,14 @@ struct SaveResult {
 
 /// Save `rows` to `path`; when that fails (file open in Excel), put the rows
 /// after `saved` in `<name>_part2` so nothing is lost. Runs off the UI thread.
-fn save_rows(path: &Path, rows: &[Rec], saved: usize) -> SaveResult {
-    let res = super::store::write_file(path, rows);
+/// `main_unread`: the main file exists but couldn't be read (held by another
+/// program, no access): never write over it, put everything in part2.
+fn save_rows(path: &Path, rows: &[Rec], saved: usize, main_unread: bool) -> SaveResult {
+    let res = if main_unread {
+        Err(io::Error::other("the file couldn't be opened"))
+    } else {
+        super::store::write_file(path, rows)
+    };
     let part2 = res.as_ref().err().map(|_| {
         let extra = &rows[saved.min(rows.len())..];
         super::store::write_file(&part2_path(path), extra).map(|()| extra.len())
@@ -421,20 +429,27 @@ impl Recorder {
         }
         // only "not there" means a new file: any other error (a network share
         // that dropped for a moment) must not start an empty file over it
+        self.main_unread = false;
         let exists = match path.try_exists() {
             Ok(b) => b,
             Err(e) => {
+                // can't tell whether it is there: don't write over it
                 self.last_error = Some(format!("Can't reach the file: {e}"));
-                return Err(e);
+                self.main_unread = true;
+                true
             }
         };
-        let mut rows = if exists {
+        let mut rows = if self.main_unread {
+            Vec::new()
+        } else if exists {
             match super::store::try_read_file(path) {
                 Ok(r) => r,
                 Err(e) if e.kind() != io::ErrorKind::InvalidData => {
-                    // held by another program for a moment: try again later
-                    self.last_error = Some(format!("Can't open the file: {e}"));
-                    return Err(e);
+                    // held by another program, no access: keep it as it is and
+                    // record into <name>_part2 (merged back the next time)
+                    self.last_error = Some(format!("Can't open the file ({e}); saving to part2"));
+                    self.main_unread = true;
+                    Vec::new()
                 }
                 Err(e) => {
                     // never overwrite a file we could not read: move it aside
@@ -603,8 +618,9 @@ impl Recorder {
         }
         let rows = self.rows.clone();
         let saved = self.saved;
+        let unread = self.main_unread;
         self.dirty_at = None;
-        let handle = std::thread::spawn(move || save_rows(&path, &rows, saved));
+        let handle = std::thread::spawn(move || save_rows(&path, &rows, saved, unread));
         self.worker = Some(handle);
         if now {
             self.collect(true);
@@ -671,6 +687,7 @@ impl Recorder {
         let rows = std::mem::take(&mut self.rows);
         let saved = self.saved;
         let had_part2 = self.saved_part2 > 0 || self.part2_merged;
+        let unread = self.main_unread;
         self.saved = 0;
         self.saved_part2 = 0;
         self.part2_merged = false;
@@ -701,7 +718,7 @@ impl Recorder {
                 }
             }
             if saved < rows.len() || !ok {
-                let r = save_rows(&path, &rows, saved);
+                let r = save_rows(&path, &rows, saved, unread);
                 ok = r.res.is_ok();
                 if !ok {
                     log::warn!(
@@ -743,6 +760,7 @@ impl Recorder {
         let prev = self.worker.take();
         let rows = self.rows.clone();
         let saved = self.saved;
+        let unread = self.main_unread;
         self.dirty_at = None;
         let flag = SetOnDrop(done.clone());
         self.worker = Some(std::thread::spawn(move || {
@@ -750,7 +768,7 @@ impl Recorder {
             if let Some(p) = prev {
                 let _ = p.join();
             }
-            save_rows(&path, &rows, saved)
+            save_rows(&path, &rows, saved, unread)
         }));
         done
     }
@@ -1271,6 +1289,28 @@ mod tests {
             .flatten()
             .any(|e| e.file_name().to_string_lossy().contains(".unreadable-"));
         assert!(aside, "the unreadable file is kept");
+    }
+
+    #[test]
+    fn unreadable_main_file_is_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-5_2026-12-10.xlsx");
+        let mut rec = Recorder::default();
+        let row = Row {
+            kind: "auto",
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            rec.write(&path, &row).unwrap();
+        }
+        rec.close();
+        let rows = super::super::store::read_file(&path);
+        // held by another program: everything goes to part2, main untouched
+        let r = save_rows(&path, &rows[..1], 0, true);
+        assert!(r.res.is_err());
+        assert!(matches!(r.part2, Some(Ok(1))));
+        assert_eq!(super::super::store::read_file(&path).len(), 2);
+        assert_eq!(super::super::store::read_file(&part2_path(&path)).len(), 1);
     }
 
     #[test]
