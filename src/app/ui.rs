@@ -830,6 +830,24 @@ impl super::MyApp {
                         let clicked = ui.button(crate::brand::tr("Connect", "Conectar")).clicked();
                         if clicked {
                             self.user_disconnected = false;
+                            // Meter got a new COM number: follow it.
+                            if self.connection_type == super::ConnectionType::ScpiSerial {
+                                self.refresh_serial_ports();
+                                let here = self
+                                    .portlist
+                                    .iter()
+                                    .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
+                                if !here {
+                                    if let Some(p) = self.moved_meter_port() {
+                                        self.dib.toast_pending = Some(crate::trf!(
+                                            "Meter moved to {} – connecting there",
+                                            "El medidor pasó a {} – conectando ahí",
+                                            p
+                                        ));
+                                        self.serial_port = p;
+                                    }
+                                }
+                            }
                         }
                         if clicked || *connect_now {
                             *connect_now = false;
@@ -1131,6 +1149,11 @@ impl super::MyApp {
         // Connect automatically: on start and whenever the meter's port is back
         // (plugged in, switched on, freed by a closing window). Tries every 2 s
         // until Disconnect is pressed.
+        if self.connection_state == super::ConnectionState::Connected && self.got_reading {
+            self.remember_meter_usb();
+        } else if self.connection_state != super::ConnectionState::Connected {
+            self.usb_id_checked = false;
+        }
         if self.reconnect_pending
             && self.connection_state == super::ConnectionState::Connected
             && self.got_reading

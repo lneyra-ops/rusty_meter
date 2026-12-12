@@ -174,6 +174,15 @@ impl Default for ModeDisplaySettings {
 pub struct MyApp {
     connection_type: ConnectionType,
     serial_port: String,
+    /// USB id of the meter last read on serial_port ("VID:PID:serial"), so the
+    /// app can follow it when Windows gives it a new COM number.
+    meter_usb_id: String,
+    /// Port name -> USB id, from the last port scan.
+    #[serde(skip)]
+    port_usb: Vec<(String, String)>,
+    /// meter_usb_id already checked for this connection
+    #[serde(skip)]
+    usb_id_checked: bool,
     #[cfg(not(target_arch = "wasm32"))]
     hid_device_path: String,
     baud_rate: u32,
@@ -504,6 +513,9 @@ impl Default for MyApp {
         Self {
             connection_type: ConnectionType::default(),
             serial_port: "".to_owned(),
+            meter_usb_id: String::new(),
+            port_usb: Vec::new(),
+            usb_id_checked: false,
             #[cfg(not(target_arch = "wasm32"))]
             hid_device_path: "".to_owned(),
             baud_rate: 115200,
@@ -1192,10 +1204,24 @@ impl MyApp {
             return false; // no meter chosen yet: pick its port once in Settings
         }
         self.refresh_serial_ports();
-        let here = self
+        let mut here = self
             .portlist
             .iter()
             .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
+        if !here {
+            if let Some(new_port) = self.moved_meter_port() {
+                log::info!("meter moved {} -> {new_port}", self.serial_port.trim());
+                self.dib.toast_pending = Some(crate::trf!(
+                    "Meter moved to {} – connecting there",
+                    "El medidor pasó a {} – conectando ahí",
+                    new_port
+                ));
+                self.serial_port = new_port;
+                self.connection_error = None;
+                self.waiting_shown = false;
+                here = true;
+            }
+        }
         // Keep a real "could not open" reason on screen; only replace our own
         // waiting text (or nothing).
         if !here
@@ -1264,10 +1290,54 @@ impl MyApp {
 
     pub(super) fn refresh_serial_ports(&mut self) {
         self.portlist.clear();
+        self.port_usb.clear();
         if let Ok(ports) = mio_serial::available_ports() {
             for p in ports {
+                if let Some(id) = usb_id(&p.port_type) {
+                    self.port_usb.push((p.port_name.clone(), id));
+                }
                 self.portlist.push_front(p.port_name);
             }
+        }
+    }
+
+    /// Remember the USB id of the port the meter is reading on (once per connection).
+    pub(super) fn remember_meter_usb(&mut self) {
+        if self.usb_id_checked || self.connection_type != ConnectionType::ScpiSerial {
+            return;
+        }
+        self.usb_id_checked = true;
+        self.refresh_serial_ports();
+        let port = self.serial_port.trim().to_owned();
+        if let Some((_, id)) = self
+            .port_usb
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&port))
+        {
+            if *id != self.meter_usb_id {
+                log::info!("meter USB id on {port}: {id}");
+                self.meter_usb_id = id.clone();
+            }
+        }
+    }
+
+    /// The remembered meter is on another port now: that port's name.
+    pub(super) fn moved_meter_port(&self) -> Option<String> {
+        if self.meter_usb_id.is_empty() {
+            return None;
+        }
+        let same: Vec<&String> = self
+            .port_usb
+            .iter()
+            .filter(|(_, id)| *id == self.meter_usb_id)
+            .map(|(n, _)| n)
+            .collect();
+        // Without a serial number two meters would look the same: only follow
+        // when exactly one port matches.
+        if same.len() == 1 && !same[0].eq_ignore_ascii_case(self.serial_port.trim()) {
+            Some(same[0].clone())
+        } else {
+            None
         }
     }
 
@@ -1437,5 +1507,55 @@ mod tests {
         assert_eq!(app.rangecmd.as_ref().unwrap().get_opt(1).0, "100mV");
         assert_eq!(app.curr_range, 0);
         assert!(app.meter_auto_range);
+    }
+}
+
+/// "VID:PID:serial" for a USB serial port, None for other ports.
+#[cfg(not(target_arch = "wasm32"))]
+fn usb_id(t: &mio_serial::SerialPortType) -> Option<String> {
+    match t {
+        mio_serial::SerialPortType::UsbPort(u) => Some(format!(
+            "{:04X}:{:04X}:{}",
+            u.vid,
+            u.pid,
+            u.serial_number.as_deref().unwrap_or("")
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod usb_follow_tests {
+    use super::*;
+
+    fn app() -> MyApp {
+        MyApp::default()
+    }
+
+    #[test]
+    fn follows_meter_to_new_port() {
+        let mut a = app();
+        a.serial_port = "COM4".into();
+        a.meter_usb_id = "1A86:7523:ABC".into();
+        a.port_usb = vec![
+            ("COM3".into(), "0403:6001:XYZ".into()),
+            ("COM5".into(), "1A86:7523:ABC".into()),
+        ];
+        assert_eq!(a.moved_meter_port().as_deref(), Some("COM5"));
+    }
+
+    #[test]
+    fn no_follow_when_unknown_or_ambiguous() {
+        let mut a = app();
+        a.serial_port = "COM4".into();
+        a.port_usb = vec![("COM5".into(), "1A86:7523:".into())];
+        assert_eq!(a.moved_meter_port(), None, "nothing remembered yet");
+        a.meter_usb_id = "1A86:7523:".into();
+        a.port_usb.push(("COM6".into(), "1A86:7523:".into()));
+        assert_eq!(a.moved_meter_port(), None, "two look-alike ports");
+        a.port_usb.pop();
+        assert_eq!(a.moved_meter_port().as_deref(), Some("COM5"));
+        a.serial_port = "com5".into();
+        assert_eq!(a.moved_meter_port(), None, "already on it");
     }
 }
