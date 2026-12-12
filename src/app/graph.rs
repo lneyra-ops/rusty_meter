@@ -105,7 +105,7 @@ pub fn show_line_graph(
         .legend(Legend::default().text_style(egui::TextStyle::Monospace))
         .y_axis_min_width(4.0)
         .y_axis_label(curr_unit)
-        .x_axis_label("Samples")
+        .x_axis_label(crate::brand::tr("Samples", "Muestras"))
         .show_axes(true)
         .show_grid(true);
 
@@ -114,22 +114,34 @@ pub fn show_line_graph(
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 Slider::new(mem_depth, 10..=mem_depth_max)
-                    .text("Memory Depth")
+                    .text(crate::brand::tr("Memory Depth", "Memoria"))
                     .step_by(10.0)
                     .clamping(SliderClamping::Always),
             );
             ui.add(
                 Slider::new(graph_update_interval_ms, 10..=graph_update_interval_max)
-                    .text("Update Interval (ms)")
+                    .text(crate::brand::tr("Update Interval (ms)", "Intervalo (ms)"))
                     .step_by(10.0)
                     .clamping(SliderClamping::Always),
             );
-            if ui.button("Reset Graph").clicked() {
+            if ui
+                .button(crate::brand::tr("Reset Graph", "Reiniciar gráfica"))
+                .clicked()
+            {
                 values.clear();
             }
-            ui.checkbox(reverse_graph_mut, "Reverse Graph (most recent on left)");
+            ui.checkbox(
+                reverse_graph_mut,
+                crate::brand::tr(
+                    "Reverse Graph (most recent on left)",
+                    "Invertir gráfica (lo más reciente a la izquierda)",
+                ),
+            );
         });
-        ui.label("Graph Adjustments");
+        ui.label(crate::brand::tr(
+            "Graph Adjustments",
+            "Ajustes de la gráfica",
+        ));
         ui.separator();
         // The graph itself
         plot.show(ui, |plot_ui| {
@@ -250,24 +262,36 @@ pub fn show_psu_graphs(
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 Slider::new(mem_depth, 10..=mem_depth_max)
-                    .text("Memory Depth")
+                    .text(crate::brand::tr("Memory Depth", "Memoria"))
                     .step_by(10.0)
                     .clamping(SliderClamping::Always),
             );
             ui.add(
                 Slider::new(graph_update_interval_ms, 10..=graph_update_interval_max)
-                    .text("Update Interval (ms)")
+                    .text(crate::brand::tr("Update Interval (ms)", "Intervalo (ms)"))
                     .step_by(10.0)
                     .clamping(SliderClamping::Always),
             );
-            if ui.button("Reset Graph").clicked() {
+            if ui
+                .button(crate::brand::tr("Reset Graph", "Reiniciar gráfica"))
+                .clicked()
+            {
                 data.volt.clear();
                 data.curr.clear();
                 data.power.clear();
             }
-            ui.checkbox(reverse_graph_mut, "Reverse Graph (most recent on left)");
+            ui.checkbox(
+                reverse_graph_mut,
+                crate::brand::tr(
+                    "Reverse Graph (most recent on left)",
+                    "Invertir gráfica (lo más reciente a la izquierda)",
+                ),
+            );
         });
-        ui.label("Graph Adjustments");
+        ui.label(crate::brand::tr(
+            "Graph Adjustments",
+            "Ajustes de la gráfica",
+        ));
         ui.separator();
 
         let v_span = axis_span(data.set_v, data.volt, V_SET_AT);
@@ -283,7 +307,7 @@ pub fn show_psu_graphs(
         Plot::new("psu_graph")
             .legend(Legend::default().text_style(egui::TextStyle::Monospace))
             .custom_y_axes(y_axes)
-            .x_axis_label("Samples")
+            .x_axis_label(crate::brand::tr("Samples", "Muestras"))
             .show_axes(true)
             .show_grid(true)
             .label_formatter(move |pos| match pos {
@@ -296,12 +320,16 @@ pub fn show_psu_graphs(
                         "V" => format!("{:.3} V", position.y * v_span),
                         "A" => format!("{:.3} A", position.y * i_span),
                         "W" => format!("{:.3} W", position.y * p_span),
-                        "Set V" => format!("Set {:.3} V", data.set_v),
-                        "Set I" => format!("Set {:.3} A", data.set_i),
-                        "Set P" => format!("Set {:.3} W", data.set_p),
+                        "Set V" => crate::trf!("Set {:.3} V", "Fijado {:.3} V", data.set_v),
+                        "Set I" => crate::trf!("Set {:.3} A", "Fijado {:.3} A", data.set_i),
+                        "Set P" => crate::trf!("Set {:.3} W", "Fijado {:.3} W", data.set_p),
                         other => other.to_owned(),
                     };
-                    Some(format!("{y}\nsample {:.0}", position.x))
+                    Some(crate::trf!(
+                        "{y}\nsample {:.0}",
+                        "{y}\nmuestra {:.0}",
+                        position.x
+                    ))
                 }
                 HoverPosition::Elsewhere { position } => Some(format!(
                     "{:.3} V\n{:.3} A\n{:.3} W",
@@ -328,19 +356,19 @@ pub fn show_psu_graphs(
                         .stroke(egui::Stroke::new(2.0, data.color_p)),
                 );
                 plot_ui.hline(psu_hline(
-                    "Set V",
+                    crate::brand::tr("Set V", "V fijado"),
                     data.set_v / v_span,
                     data.color_v,
                     LineStyle::dashed_dense(),
                 ));
                 plot_ui.hline(psu_hline(
-                    "Set I",
+                    crate::brand::tr("Set I", "I fijada"),
                     data.set_i / i_span,
                     data.color_i,
                     LineStyle::dashed_loose(),
                 ));
                 plot_ui.hline(psu_hline(
-                    "Set P",
+                    crate::brand::tr("Set P", "P fijada"),
                     data.set_p / p_span,
                     data.color_p,
                     LineStyle::dotted_dense(),
@@ -382,7 +410,14 @@ pub fn show_histogram(
     let (bar_chart, max_count, _num_bins, _bin_width, _range_start, _range_end) =
         if hist_values_vec.is_empty() {
             (
-                BarChart::new("Histogram (0 values, bin width: 0)".to_string(), vec![]),
+                BarChart::new(
+                    crate::brand::tr(
+                        "Histogram (0 values, bin width: 0)",
+                        "Histograma (0 valores, ancho de barra: 0)",
+                    )
+                    .to_string(),
+                    vec![],
+                ),
                 0.0,
                 0,
                 0.0,
@@ -448,8 +483,9 @@ pub fn show_histogram(
                 false,
                 None,
             );
-            let chart_name = format!(
+            let chart_name = crate::trf!(
                 "  Samples: {}\nBin Width: {} {}\n      Min: {}\n      Max: {}",
+                "  Muestras: {}\nAncho de barra: {} {}\n      Mín: {}\n      Máx: {}",
                 hist_values_vec.len(),
                 formatted_bin_width.trim_start(),
                 bin_width_unit,
@@ -507,8 +543,9 @@ pub fn show_histogram(
                 );
                 // Sample count is the bar's value (height)
                 let sample_count = bar.value as usize;
-                format!(
+                crate::trf!(
                     "Bin Range: {} to {} {}\nSamples: {}",
+                    "Rango de barra: {} a {} {}\nMuestras: {}",
                     formatted_start.trim_start(),
                     formatted_end.trim_start(),
                     display_unit,
@@ -551,22 +588,25 @@ pub fn show_histogram(
             // Histogram memory depth slider
             ui.add(
                 Slider::new(hist_mem_depth, 100..=hist_mem_depth_max)
-                    .text("Memory Depth")
+                    .text(crate::brand::tr("Memory Depth", "Memoria"))
                     .step_by(100.0)
                     .clamping(SliderClamping::Always),
             );
 
             // Reset button
-            if ui.button("Reset Histogram").clicked() {
+            if ui
+                .button(crate::brand::tr("Reset Histogram", "Reiniciar histograma"))
+                .clicked()
+            {
                 hist_values.clear();
             }
 
             // Start/Stop collection button
             if ui
                 .button(if *hist_collect_active {
-                    "Stop Collection"
+                    crate::brand::tr("Stop Collection", "Detener captura")
                 } else {
-                    "Start Collection"
+                    crate::brand::tr("Start Collection", "Iniciar captura")
                 })
                 .clicked()
             {
@@ -575,9 +615,9 @@ pub fn show_histogram(
 
             // Number of bins slider
             let num_bins_label = if graph_config.num_bins == 0 {
-                "Bins: Auto".to_string()
+                crate::brand::tr("Bins: Auto", "Barras: Auto").to_string()
             } else {
-                format!("Bins: {}", graph_config.num_bins)
+                crate::trf!("Bins: {}", "Barras: {}", graph_config.num_bins)
             };
             ui.add(
                 Slider::new(&mut graph_config.num_bins, 0..=graph_config.max_bins)
@@ -592,7 +632,10 @@ pub fn show_histogram(
                 .add(
                     egui::TextEdit::singleline(&mut interval_str)
                         .desired_width(100.0)
-                        .hint_text("Collection Interval (ms)"),
+                        .hint_text(crate::brand::tr(
+                            "Collection Interval (ms)",
+                            "Intervalo de captura (ms)",
+                        )),
                 )
                 .changed()
             {
@@ -602,17 +645,23 @@ pub fn show_histogram(
                     }
                 }
             }
-            ui.label("Collection Interval (ms)");
+            ui.label(crate::brand::tr(
+                "Collection Interval (ms)",
+                "Intervalo de captura (ms)",
+            ));
         });
-        ui.label("Histogram Adjustments");
+        ui.label(crate::brand::tr(
+            "Histogram Adjustments",
+            "Ajustes del histograma",
+        ));
         ui.separator();
 
         // Plot the histogram above controls, taking remaining space
         let plot = Plot::new("histogram")
             .show_axes(true)
             .show_grid(true)
-            .y_axis_label("Count")
-            .x_axis_label("Bin Index")
+            .y_axis_label(crate::brand::tr("Count", "Cantidad"))
+            .x_axis_label(crate::brand::tr("Bin Index", "Barra"))
             .allow_scroll(false) // Prevent scrolling to keep bins stable
             .default_y_bounds(-0.1, 1.0)
             .include_y(max_count * 1.2)

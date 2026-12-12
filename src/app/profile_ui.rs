@@ -26,11 +26,26 @@ impl super::MyApp {
         }
     }
 
+    /// Profile folders, re-read at most every 2 s (not every screen refresh).
+    fn cached_profiles(&mut self) -> Vec<profile::ListedProfile> {
+        let fresh = self
+            .profile_cache
+            .as_ref()
+            .is_some_and(|(t, _)| t.elapsed() < std::time::Duration::from_secs(2));
+        if !fresh {
+            self.profile_cache = Some((std::time::Instant::now(), profile::list_profiles()));
+        }
+        self.profile_cache
+            .as_ref()
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+
     pub(super) fn show_profile_combo(&mut self, ui: &mut egui::Ui) {
         ui.label(crate::brand::tr("Profile:", "Perfil:"));
         let connected = self.connection_state != super::ConnectionState::Disconnected;
         let current = self.profile_name.clone();
-        let profiles = profile::list_profiles();
+        let profiles = self.cached_profiles();
         let combo = ui.add_enabled_ui(!connected, |ui| {
             let selected = if current.is_empty() {
                 crate::brand::tr("Select a profile", "Elegir un perfil").to_owned()
@@ -112,7 +127,7 @@ impl super::MyApp {
             return;
         }
         let current = self.profile_name.clone();
-        let profiles = profile::list_profiles();
+        let profiles = self.cached_profiles();
         let confirm = self.delete_confirm.clone();
         egui::Window::new(crate::brand::tr("Manage profiles", "Administrar perfiles"))
             .auto_sized()
@@ -159,6 +174,7 @@ impl super::MyApp {
                             .on_hover_text(why);
                         } else if confirm.as_deref() == Some(profile.name.as_str()) {
                             if ui.button(crate::brand::tr("Delete", "Borrar")).clicked() {
+                                self.profile_cache = None;
                                 match profile::delete_profile(&profile.name) {
                                     Ok(()) => {
                                         self.delete_confirm = None;

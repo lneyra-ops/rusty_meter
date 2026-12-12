@@ -177,6 +177,10 @@ pub struct MyApp {
     /// USB id of the meter last read on serial_port ("VID:PID:serial"), so the
     /// app can follow it when Windows gives it a new COM number.
     meter_usb_id: String,
+    /// Profile list and when it was read (see cached_profiles).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
+    profile_cache: Option<(std::time::Instant, Vec<crate::profile::ListedProfile>)>,
     /// Port name -> USB id, from the last port scan.
     #[serde(skip)]
     port_usb: Vec<(String, String)>,
@@ -521,6 +525,8 @@ impl Default for MyApp {
             connection_type: ConnectionType::default(),
             serial_port: "".to_owned(),
             meter_usb_id: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            profile_cache: None,
             port_usb: Vec::new(),
             usb_id_checked: false,
             #[cfg(not(target_arch = "wasm32"))]

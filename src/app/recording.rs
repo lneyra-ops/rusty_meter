@@ -15,7 +15,7 @@ impl super::MyApp {
             ui.ctx().show_viewport_immediate(
                 viewport_id,
                 ViewportBuilder::default()
-                    .with_title("Data Recording")
+                    .with_title(crate::brand::tr("Data Recording", "Grabación de datos"))
                     .with_inner_size([600.0, 400.0])
                     .with_resizable(true),
                 |ui, class| {
@@ -26,11 +26,14 @@ impl super::MyApp {
 
                     egui::CentralPanel::default().show(ui, |ui| {
                         ui.vertical(|ui| {
-                            ui.heading("Data Recording");
+                            ui.heading(crate::brand::tr("Data Recording", "Grabación de datos"));
 
                             // Format selection
                             ui.horizontal(|ui| {
-                                ui.label("Output format: ");
+                                ui.label(crate::brand::tr(
+                                    "Output format: ",
+                                    "Formato de salida: ",
+                                ));
                                 let previous_format = self.recording_format.clone();
                                 ui.push_id("output_format", |ui| {
                                     egui::ComboBox::from_label("")
@@ -86,7 +89,10 @@ impl super::MyApp {
 
                             // Timestamp format selection
                             ui.horizontal(|ui| {
-                                ui.label("Timestamp format: ");
+                                ui.label(crate::brand::tr(
+                                    "Timestamp format: ",
+                                    "Formato de hora: ",
+                                ));
                                 ui.push_id("timestamp_format", |ui| {
                                     egui::ComboBox::from_label("")
                                         .selected_text(match self.recording_timestamp_format {
@@ -110,16 +116,19 @@ impl super::MyApp {
 
                             // File path selection
                             ui.horizontal(|ui| {
-                                ui.label("File path: ");
+                                ui.label(crate::brand::tr("File path: ", "Archivo: "));
                                 ui.add(
                                     TextEdit::singleline(&mut self.recording_file_path)
                                         .desired_width(300.0)
-                                        .hint_text("Select or enter file path"),
+                                        .hint_text(crate::brand::tr(
+                                            "Select or enter file path",
+                                            "Elige o escribe la ruta del archivo",
+                                        )),
                                 );
-                                if ui.button("Browse").clicked() {
+                                if ui.button(crate::brand::tr("Browse", "Buscar")).clicked() {
                                     if let Some(path) = FileDialog::new()
                                         .add_filter(
-                                            "Data Files",
+                                            crate::brand::tr("Data Files", "Archivos de datos"),
                                             match self.recording_format {
                                                 super::RecordingFormat::Csv => &["csv"],
                                                 super::RecordingFormat::Json => &["json"],
@@ -136,23 +145,29 @@ impl super::MyApp {
 
                             // Recording mode
                             ui.horizontal(|ui| {
-                                ui.label("Recording mode: ");
+                                ui.label(crate::brand::tr(
+                                    "Recording mode: ",
+                                    "Modo de grabación: ",
+                                ));
                                 ui.radio_value(
                                     &mut self.recording_mode,
                                     super::RecordingMode::FixedInterval,
-                                    "Fixed Interval",
+                                    crate::brand::tr("Fixed Interval", "Intervalo fijo"),
                                 );
                                 ui.radio_value(
                                     &mut self.recording_mode,
                                     super::RecordingMode::Manual,
-                                    "Manual",
+                                    crate::brand::tr("Manual", "Manual"),
                                 );
                             });
 
                             // Interval for fixed interval mode
                             if matches!(self.recording_mode, super::RecordingMode::FixedInterval) {
                                 ui.horizontal(|ui| {
-                                    ui.label("Interval (ms): ");
+                                    ui.label(crate::brand::tr(
+                                        "Interval (ms): ",
+                                        "Intervalo (ms): ",
+                                    ));
                                     ui.add(
                                         egui::DragValue::new(&mut self.recording_interval_ms)
                                             .range(
@@ -161,16 +176,21 @@ impl super::MyApp {
                                             )
                                             .speed(10.0),
                                     )
-                                    .on_hover_text("50 ms to 1 hour; double-click to type");
+                                    .on_hover_text(
+                                        crate::brand::tr(
+                                            "50 ms to 1 hour; double-click to type",
+                                            "50 ms a 1 hora; doble clic para escribir",
+                                        ),
+                                    );
                                 });
                             }
 
                             // Start/Stop recording
                             if ui
                                 .button(if self.recording_active {
-                                    "Stop Recording"
+                                    crate::brand::tr("Stop Recording", "Detener grabación")
                                 } else {
-                                    "Start Recording"
+                                    crate::brand::tr("Start Recording", "Iniciar grabación")
                                 })
                                 .clicked()
                             {
@@ -185,14 +205,19 @@ impl super::MyApp {
                             // Manual record button
                             if matches!(self.recording_mode, super::RecordingMode::Manual)
                                 && self.recording_active
-                                && ui.button("Record Now").clicked()
+                                && ui
+                                    .button(crate::brand::tr("Record Now", "Grabar ahora"))
+                                    .clicked()
                             {
                                 self.record_measurement();
                             }
 
                             // Clear Data button
                             ui.add_space(10.0);
-                            if ui.button("Clear Data").clicked() {
+                            if ui
+                                .button(crate::brand::tr("Clear Data", "Borrar datos"))
+                                .clicked()
+                            {
                                 self.recording_data.clear();
                                 self.recording_saved_len = 0;
                             }
@@ -278,8 +303,9 @@ impl super::MyApp {
             if self.recording_active {
                 self.recording_active = false;
                 self.save_recording_data();
-                self.dib.toast_pending = Some(format!(
-                    "Recording stopped at {RECORDING_MAX_ROWS} rows – saved. Start a new one to continue."
+                self.dib.toast_pending = Some(crate::trf!(
+                    "Recording stopped at {RECORDING_MAX_ROWS} rows – saved. Start a new one to continue.",
+                    "Grabación detenida en {RECORDING_MAX_ROWS} filas – guardada. Inicia otra para continuar."
                 ));
             }
             return;
@@ -345,12 +371,21 @@ impl super::MyApp {
         }
         self.recording_saved_len = self.recording_data.len();
         if self.recording_file_path.is_empty() {
-            self.dib.toast_pending = Some("⚠ Recording not saved: no file name".into());
+            self.dib.toast_pending = Some(
+                crate::brand::tr(
+                    "⚠ Recording not saved: no file name",
+                    "⚠ Grabación no guardada: falta el nombre del archivo",
+                )
+                .into(),
+            );
             return;
         }
         if let Err(e) = self.write_recording_file() {
             log::error!("recording not saved: {e}");
-            self.dib.toast_pending = Some(format!("⚠ Recording not saved: {e}"));
+            self.dib.toast_pending = Some(crate::trf!(
+                "⚠ Recording not saved: {e}",
+                "⚠ Grabación no guardada: {e}"
+            ));
         }
     }
 
@@ -374,7 +409,10 @@ impl super::MyApp {
             .ok()
             .and_then(|mut g| g.take())
         {
-            self.dib.toast_pending = Some(format!("⚠ Recording not saved: {e}"));
+            self.dib.toast_pending = Some(crate::trf!(
+                "⚠ Recording not saved: {e}",
+                "⚠ Grabación no guardada: {e}"
+            ));
         }
         if self.recording_data.len() == self.recording_saved_len
             || self.recording_file_path.is_empty()

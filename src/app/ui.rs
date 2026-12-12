@@ -219,9 +219,9 @@ impl super::MyApp {
             return;
         }
         let rec_label = if self.macro_recording {
-            "Stop recording"
+            crate::brand::tr("Stop recording", "Detener grabación")
         } else {
-            "Record macro"
+            crate::brand::tr("Record macro", "Grabar macro")
         };
         let rec_btn = egui::Button::new(rec_label).selected(self.macro_recording);
         if ui.add(rec_btn).clicked() {
@@ -422,7 +422,7 @@ impl super::MyApp {
                 ui.vertical(|ui| {
                     ui.spacing_mut().slider_width = PSU_SLIDER_WIDTH;
                     ui.spacing_mut().interact_size.x = drag_w;
-                    ui.label("Setpoints");
+                    ui.label(crate::brand::tr("Setpoints", "Valores fijados"));
                     let mut v = self.psu.set_v;
                     let v_slider = psu_setpoint_row(ui, &mut v, model.v_max, "V");
                     if v_slider.changed() {
@@ -482,7 +482,7 @@ impl super::MyApp {
                     ui.vertical(|ui| {
                         ui.set_min_width(macros_w);
                         ui.set_max_width(macros_w);
-                        ui.label("Macros");
+                        ui.label(crate::brand::tr("Macros", "Macros"));
                         self.show_macro_buttons(ui, false);
                     });
                 });
@@ -502,12 +502,10 @@ impl super::MyApp {
             );
             self.show_cont_diod_threshold_sliders(ui, false);
         } else {
-            let ratebox = egui::ComboBox::from_label("Sampling Rate").show_index(
-                ui,
-                &mut self.curr_rate,
-                self.ratecmd.len(),
-                |i| self.ratecmd.get_opt(i).0,
-            );
+            let ratebox = egui::ComboBox::from_label(crate::brand::tr("Sampling Rate", "Muestreo"))
+                .show_index(ui, &mut self.curr_rate, self.ratecmd.len(), |i| {
+                    self.ratecmd.get_opt(i).0
+                });
             if ratebox.changed() {
                 self.confstring = self
                     .ratecmd
@@ -566,7 +564,10 @@ impl super::MyApp {
                     &mut auto_scale,
                     crate::brand::tr("Auto-scale units", "Unidades automáticas"),
                 )
-                .on_hover_text("Auto scale values and show prefixed units like mV/mΩ/kΩ")
+                .on_hover_text(crate::brand::tr(
+                    "Auto scale values and show prefixed units like mV/mΩ/kΩ",
+                    "Escalar valores automáticamente y mostrar unidades como mV/mΩ/kΩ",
+                ))
                 .changed()
             {
                 self.set_auto_scale_units(self.metermode, auto_scale);
@@ -967,7 +968,10 @@ impl super::MyApp {
 
                 if !compact {
                     // Recording button
-                    if ui.button("Start Recording").clicked() {
+                    if ui
+                        .button(crate::brand::tr("Start Recording", "Iniciar grabación"))
+                        .clicked()
+                    {
                         self.recording_open = true;
                     }
                     self.show_record_macro_button(ui);
@@ -1387,18 +1391,21 @@ impl super::MyApp {
 
         egui::Panel::top("top_panel").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("Menu", |ui| {
+                ui.menu_button(crate::brand::tr("Menu", "Menú"), |ui| {
                     if ui.button(crate::brand::tr("Settings", "Ajustes")).clicked() {
                         self.settings_open = true;
                     }
-                    if ui.button("SCPI macros").clicked() {
+                    if ui
+                        .button(crate::brand::tr("SCPI macros", "Macros SCPI"))
+                        .clicked()
+                    {
                         self.macros_open = true;
                     }
                     #[cfg(not(target_arch = "wasm32"))]
-                    if ui.button("Agent").clicked() {
+                    if ui.button(crate::brand::tr("Agent", "Agente")).clicked() {
                         self.agent_open = true;
                     }
-                    if !is_web && ui.button("Quit").clicked() {
+                    if !is_web && ui.button(crate::brand::tr("Quit", "Salir")).clicked() {
                         // the close path disconnects and waits for the release commands
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -1432,7 +1439,7 @@ impl super::MyApp {
                 }
                 powered_by(ui);
                 ui.hyperlink_to(
-                    format!("Version: v{}", super::VERSION),
+                    crate::trf!("Version: v{}", "Versión: v{}", super::VERSION),
                     format!(
                         "https://github.com/markusdd/rusty_meter/releases/tag/v{}",
                         super::VERSION
@@ -1444,7 +1451,7 @@ impl super::MyApp {
 
         egui::CentralPanel::default().show(ui, |ui| {
             if is_web {
-                ui.heading("RailMeter");
+                ui.heading(crate::brand::APP_NAME);
             }
 
             self.show_connection_block(ui, &mut connect_now, false);

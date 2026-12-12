@@ -14,37 +14,43 @@ impl super::MyApp {
             && self.connection_type == super::ConnectionType::ScpiSerial
             && self.serial_tx.is_some();
 
-        Window::new("SCPI macros")
+        Window::new(crate::brand::tr("SCPI macros", "Macros SCPI"))
             .default_size([780.0, 460.0])
             .min_size([560.0, 280.0])
             .resizable(true)
             .vscroll(false)
             .show(ctx, |ui| {
                 egui::Panel::bottom("scpi_macro_footer").show(ui, |ui| {
-                    if ui.button("Close").clicked() {
+                    if ui.button(crate::brand::tr("Close", "Cerrar")).clicked() {
                         self.macros_open = false;
                     }
                 });
 
                 egui::Panel::top("scpi_macro_toolbar").show(ui, |ui| {
-                    ui.label(
+                    ui.label(crate::brand::tr(
                         "Sequences of SCPI commands. A connect macro runs after the built-in \
                          settings bootstrap for the detected meter. PSU bootstrap sends OUTP OFF, then \
                          last voltage/current; it never turns the output on. A connect macro may turn \
                          the output on afterwards. If there are multiple they run in list order. \
                          Button macros appear below the mode buttons on the main window.",
+                        "Secuencias de comandos SCPI. Una macro de conexión se ejecuta después de los \
+                         ajustes iniciales del medidor detectado. En la fuente se envía OUTP OFF y luego \
+                         el último voltaje/corriente; nunca enciende la salida. Una macro de conexión \
+                         puede encenderla después. Si hay varias, se ejecutan en el orden de la lista. \
+                         Las macros de botón aparecen debajo de los botones de modo en la ventana principal.",
+                    ),
                     );
                     ui.separator();
                     ui.horizontal(|ui| {
-                        if ui.button("Add").clicked() {
-                            let mut m = ScpiMacro::new("New macro");
+                        if ui.button(crate::brand::tr("Add", "Agregar")).clicked() {
+                            let mut m = ScpiMacro::new(crate::brand::tr("New macro", "Macro nueva"));
                             m.applies_to = self.default_macro_target();
                             self.selected_macro_id = Some(m.id.clone());
                             self.scpi_macros.push(m);
                         }
                         let can_dup = self.selected_macro_id.is_some();
                         if ui
-                            .add_enabled(can_dup, egui::Button::new("Duplicate"))
+                            .add_enabled(can_dup, egui::Button::new(crate::brand::tr("Duplicate", "Duplicar")))
                             .clicked()
                             && let Some(id) = self.selected_macro_id.clone()
                         {
@@ -52,13 +58,13 @@ impl super::MyApp {
                             {
                                 let mut copy = src;
                                 copy.id = crate::scpi_macro::new_macro_id();
-                                copy.name = format!("{} copy", copy.name);
+                                copy.name = crate::trf!("{} copy", "{} copia", copy.name);
                                 self.selected_macro_id = Some(copy.id.clone());
                                 self.scpi_macros.push(copy);
                             }
                         }
                         if ui
-                            .add_enabled(can_dup, egui::Button::new("Delete"))
+                            .add_enabled(can_dup, egui::Button::new(crate::brand::tr("Delete", "Borrar")))
                             .clicked()
                             && let Some(id) = self.selected_macro_id.clone()
                         {
@@ -67,13 +73,13 @@ impl super::MyApp {
                         }
                         ui.separator();
                         if ui
-                            .add_enabled(can_dup, egui::Button::new("Move up"))
+                            .add_enabled(can_dup, egui::Button::new(crate::brand::tr("Move up", "Subir")))
                             .clicked()
                         {
                             self.move_selected_macro(-1);
                         }
                         if ui
-                            .add_enabled(can_dup, egui::Button::new("Move down"))
+                            .add_enabled(can_dup, egui::Button::new(crate::brand::tr("Move down", "Bajar")))
                             .clicked()
                         {
                             self.move_selected_macro(1);
@@ -85,7 +91,7 @@ impl super::MyApp {
                     .exact_size(240.0)
                     .resizable(false)
                     .show(ui, |ui| {
-                        ui.label("Macros");
+                        ui.label(crate::brand::tr("Macros", "Macros"));
                         egui::ScrollArea::vertical()
                             .id_salt("macro_list")
                             .auto_shrink([false, false])
@@ -113,7 +119,7 @@ impl super::MyApp {
 
                 egui::CentralPanel::default().show(ui, |ui| {
                     let Some(sel_id) = self.selected_macro_id.clone() else {
-                        ui.label("Add a macro, or select one from the list.");
+                        ui.label(crate::brand::tr("Add a macro, or select one from the list.", "Agrega una macro o elige una de la lista."));
                         return;
                     };
                     let Some(idx) = self.scpi_macros.iter().position(|m| m.id == sel_id) else {
@@ -128,12 +134,12 @@ impl super::MyApp {
                                 let m = &mut self.scpi_macros[idx];
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Name:");
+                                    ui.label(crate::brand::tr("Name:", "Nombre:"));
                                     ui.add(TextEdit::singleline(&mut m.name).desired_width(280.0));
                                 });
 
                                 ui.horizontal(|ui| {
-                                    ui.label("Applies to:");
+                                    ui.label(crate::brand::tr("Applies to:", "Se aplica a:"));
                                     let current_label = m.applies_to.label();
                                     egui::ComboBox::from_id_salt("macro_target")
                                         .selected_text(current_label)
@@ -141,7 +147,7 @@ impl super::MyApp {
                                             if ui
                                                 .selectable_label(
                                                     matches!(m.applies_to, MacroTarget::AllScpi),
-                                                    "All SCPI meters",
+                                                    crate::brand::tr("All SCPI meters", "Todos los medidores SCPI"),
                                                 )
                                                 .clicked()
                                             {
@@ -178,9 +184,9 @@ impl super::MyApp {
                                                 m.applies_to = MacroTarget::SpePsu;
                                             }
                                             let this_label = if live_model.is_empty() {
-                                                "This meter (connect to set model)".to_owned()
+                                                crate::brand::tr("This meter (connect to set model)", "Este medidor (conéctalo para fijar el modelo)").to_owned()
                                             } else {
-                                                format!("This meter ({live_model})")
+                                                crate::trf!("This meter ({live_model})", "Este medidor ({live_model})")
                                             };
                                             if ui
                                                 .add_enabled(
@@ -204,7 +210,7 @@ impl super::MyApp {
                                                         m.applies_to,
                                                         MacroTarget::IdnContains(_)
                                                     ),
-                                                    "Custom IDN substring",
+                                                    crate::brand::tr("Custom IDN substring", "Texto del IDN personalizado"),
                                                 )
                                                 .clicked()
                                                 && !matches!(
@@ -219,22 +225,22 @@ impl super::MyApp {
                                 });
                                 if let MacroTarget::IdnContains(ref mut needle) = m.applies_to {
                                     ui.horizontal(|ui| {
-                                        ui.label("IDN contains:");
+                                        ui.label(crate::brand::tr("IDN contains:", "El IDN contiene:"));
                                         ui.add(TextEdit::singleline(needle).desired_width(280.0));
                                     });
                                 }
 
                                 ui.checkbox(
                                     &mut m.run_on_connect,
-                                    "Run on connect (after settings bootstrap)",
+                                    crate::brand::tr("Run on connect (after settings bootstrap)", "Ejecutar al conectar (después de los ajustes iniciales)"),
                                 );
                                 ui.checkbox(
                                     &mut m.show_as_button,
-                                    "Show as button on main window",
+                                    crate::brand::tr("Show as button on main window", "Mostrar como botón en la ventana principal"),
                                 );
 
                                 ui.label(
-                                    "SCPI (one command per line; ';' also splits). '#' or '//' comments. Queries are ignored.",
+                                    crate::brand::tr("SCPI (one command per line; ';' also splits). '#' or '//' comments. Queries are ignored.", "SCPI (un comando por línea; ';' también separa). Comentarios con '#' o '//'. Las consultas se ignoran."),
                                 );
                                 ui.add(
                                     TextEdit::multiline(&mut m.body)
@@ -245,7 +251,7 @@ impl super::MyApp {
                             }
 
                             ui.horizontal(|ui| {
-                                if ui.button("Insert current setup").clicked() {
+                                if ui.button(crate::brand::tr("Insert current setup", "Insertar la configuración actual")).clicked() {
                                     let snippet = self.current_setup_scpi();
                                     if let Some(m) =
                                         self.scpi_macros.iter_mut().find(|m| m.id == sel_id)
@@ -256,7 +262,7 @@ impl super::MyApp {
                                         m.body.push_str(&snippet);
                                     }
                                 }
-                                if connected_scpi && ui.button("Run now").clicked() {
+                                if connected_scpi && ui.button(crate::brand::tr("Run now", "Ejecutar ahora")).clicked() {
                                     if let Some(body) = self
                                         .scpi_macros
                                         .iter()
