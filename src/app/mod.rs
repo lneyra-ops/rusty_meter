@@ -369,6 +369,9 @@ pub struct MyApp {
     connection_state: ConnectionState, // New field to track connection status
     #[serde(skip)]
     connection_error: Option<String>, // New field to store connection error message
+    /// connection_error holds our own "waiting for the meter" text
+    #[serde(skip)]
+    waiting_shown: bool,
     /// Commands waiting because the meter queue was full; sent in order.
     #[serde(skip)]
     cmd_backlog: VecDeque<String>,
@@ -627,6 +630,7 @@ impl Default for MyApp {
             last_hist_collect_time: 0.0,                     // Initialize to 0
             connection_state: ConnectionState::Disconnected, // Initially disconnected
             connection_error: None,                          // No error initially
+            waiting_shown: false,
             last_sample_time: 0.0,
             meter_lost: false,
             user_disconnected: false,
@@ -1192,14 +1196,70 @@ impl MyApp {
             .portlist
             .iter()
             .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
-        if !here && !self.reconnect_pending {
-            self.connection_error = Some(crate::trf!(
-                "Waiting for the meter on {} – plug it in or switch it on",
-                "Esperando el medidor en {} – conéctalo o enciéndelo",
-                self.serial_port.trim()
+        // Keep a real "could not open" reason on screen; only replace our own
+        // waiting text (or nothing).
+        if !here
+            && !self.reconnect_pending
+            && (self.connection_error.is_none() || self.waiting_shown)
+        {
+            self.connection_error = Some(format!(
+                "{} · {}",
+                crate::trf!(
+                    "Waiting for the meter on {} – plug it in or switch it on",
+                    "Esperando el medidor en {} – conéctalo o enciéndelo",
+                    self.serial_port.trim()
+                ),
+                self.ports_seen()
             ));
+            self.waiting_shown = true;
         }
         here
+    }
+
+    /// "Windows sees: COM3, COM5" – the ports there are right now.
+    pub(super) fn ports_seen(&self) -> String {
+        if self.portlist.is_empty() {
+            crate::brand::tr(
+                "no COM ports found (USB driver missing?)",
+                "no se encontró ningún puerto COM (¿falta el driver USB?)",
+            )
+            .to_owned()
+        } else {
+            let mut v: Vec<&str> = self.portlist.iter().map(|p| p.as_str()).collect();
+            v.sort();
+            crate::trf!("ports found: {}", "puertos encontrados: {}", v.join(", "))
+        }
+    }
+
+    /// Plain reason when a serial port can't be opened.
+    pub(super) fn open_error_text(&mut self, e: &mio_serial::Error) -> String {
+        self.refresh_serial_ports();
+        let port = self.serial_port.trim().to_owned();
+        let text = e.to_string();
+        let low = text.to_ascii_lowercase();
+        let reason = if low.contains("access is denied")
+            || low.contains("permission denied")
+            || low.contains("busy")
+        {
+            crate::trf!(
+                "{} is in use by another program (RailMeter, RSR Medidor or the OWON software) – close it and press Connect",
+                "{} lo está usando otro programa (RailMeter, RSR Medidor o el software de OWON) – ciérralo y pulsa Conectar",
+                port
+            )
+        } else if low.contains("cannot find")
+            || low.contains("not found")
+            || low.contains("no such")
+            || matches!(e.kind, mio_serial::ErrorKind::NoDevice)
+        {
+            crate::trf!(
+                "{} doesn't exist on this PC – pick the meter's port",
+                "{} no existe en esta PC – elige el puerto del medidor",
+                port
+            )
+        } else {
+            crate::trf!("Failed to connect: {}", "No se pudo conectar: {}", text)
+        };
+        format!("{reason} · {}", self.ports_seen())
     }
 
     pub(super) fn refresh_serial_ports(&mut self) {

@@ -836,6 +836,7 @@ impl super::MyApp {
                             self.got_reading = false;
                             self.connection_state = super::ConnectionState::Connecting;
                             self.connection_error = None;
+                            self.waiting_shown = false;
 
                             match self.connection_type {
                                 super::ConnectionType::ScpiSerial => {
@@ -858,11 +859,8 @@ impl super::MyApp {
                                         Err(e) => {
                                             self.connection_state =
                                                 super::ConnectionState::Disconnected;
-                                            self.connection_error = Some(crate::trf!(
-                                                "Failed to connect: {}",
-                                                "No se pudo conectar: {}",
-                                                e
-                                            ));
+                                            self.connection_error = Some(self.open_error_text(&e));
+                                            self.waiting_shown = false;
                                         }
                                     }
                                 }
