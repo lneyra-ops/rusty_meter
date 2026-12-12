@@ -130,6 +130,8 @@ pub fn word(en: &str) -> &str {
         "Medium" => "Medio",
         "Fast" => "Rápido",
         "Diode" => "Diodo",
+        "Direct" => "Directo",
+        "Indirect" => "Indirecto",
         "Soldering station" => "Cautín",
         "Hot air station" => "Estación de aire caliente",
         "Preheater" => "Precalentador",

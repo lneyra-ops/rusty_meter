@@ -833,11 +833,7 @@ impl super::MyApp {
                             // Meter got a new COM number: follow it.
                             if self.connection_type == super::ConnectionType::ScpiSerial {
                                 self.refresh_serial_ports();
-                                let here = self
-                                    .portlist
-                                    .iter()
-                                    .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
-                                if !here {
+                                {
                                     if let Some(p) = self.moved_meter_port() {
                                         self.dib.toast_pending = Some(crate::trf!(
                                             "Meter moved to {} – connecting there",

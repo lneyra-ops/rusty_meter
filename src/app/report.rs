@@ -659,8 +659,12 @@ pub fn make_job_report(inp: &ReportInput<'_>) -> Result<PathBuf, String> {
             ws.write_string(r, 1, &row.kind, Some(&base)).map_err(e)?;
             ws.write_string(r, 2, &m.mode, Some(&base)).map_err(e)?;
             ws.write_string(r, 3, &m.line, Some(&base)).map_err(e)?;
-            ws.write_string(r, 4, &m.diode_type, Some(&base))
-                .map_err(e)?;
+            let dt = match m.diode_type.as_str() {
+                "Direct" => tr.t("Direct", "Directo"),
+                "Indirect" => tr.t("Indirect", "Indirecto"),
+                other => other.to_owned(),
+            };
+            ws.write_string(r, 4, &dt, Some(&base)).map_err(e)?;
             if m.value.is_finite() {
                 ws.write_number(r, 5, m.value, Some(&num_f)).map_err(e)?;
             } else {
@@ -870,7 +874,7 @@ pub fn export_history(folder: &Path, marks: &[Mark], ids: &[usize]) -> Result<Pa
         }
         ws.write_string(r, 1, &m.mode, Some(&base)).map_err(e)?;
         ws.write_string(r, 2, &m.line, Some(&base)).map_err(e)?;
-        ws.write_string(r, 3, &m.diode_type, Some(&base))
+        ws.write_string(r, 3, crate::brand::word(&m.diode_type), Some(&base))
             .map_err(e)?;
         if m.value.is_finite() {
             ws.write_number(r, 4, m.value, Some(&base)).map_err(e)?;

@@ -1208,7 +1208,9 @@ impl MyApp {
             .portlist
             .iter()
             .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
-        if !here {
+        // Follow the meter by its USB id: also when its old COM number now
+        // belongs to another device.
+        {
             if let Some(new_port) = self.moved_meter_port() {
                 log::info!("meter moved {} -> {new_port}", self.serial_port.trim());
                 self.dib.toast_pending = Some(crate::trf!(
@@ -1263,20 +1265,20 @@ impl MyApp {
         let port = self.serial_port.trim().to_owned();
         let text = e.to_string();
         let low = text.to_ascii_lowercase();
-        let reason = if low.contains("access is denied")
+        // Windows reports both "in use" and "not there" as NoDevice, in the
+        // PC's language, so decide by whether Windows lists the port.
+        let listed = self.portlist.iter().any(|p| p.eq_ignore_ascii_case(&port));
+        let in_use = low.contains("access is denied")
             || low.contains("permission denied")
             || low.contains("busy")
-        {
+            || (listed && matches!(e.kind, mio_serial::ErrorKind::NoDevice));
+        let reason = if in_use {
             crate::trf!(
                 "{} is in use by another program (RailMeter, RSR Medidor or the OWON software) – close it and press Connect",
                 "{} lo está usando otro programa (RailMeter, RSR Medidor o el software de OWON) – ciérralo y pulsa Conectar",
                 port
             )
-        } else if low.contains("cannot find")
-            || low.contains("not found")
-            || low.contains("no such")
-            || matches!(e.kind, mio_serial::ErrorKind::NoDevice)
-        {
+        } else if !listed {
             crate::trf!(
                 "{} doesn't exist on this PC – pick the meter's port",
                 "{} no existe en esta PC – elige el puerto del medidor",
@@ -1541,6 +1543,9 @@ mod usb_follow_tests {
             ("COM3".into(), "0403:6001:XYZ".into()),
             ("COM5".into(), "1A86:7523:ABC".into()),
         ];
+        assert_eq!(a.moved_meter_port().as_deref(), Some("COM5"));
+        // old COM4 now belongs to another device: still follow the meter
+        a.port_usb.push(("COM4".into(), "067B:2303:".into()));
         assert_eq!(a.moved_meter_port().as_deref(), Some("COM5"));
     }
 

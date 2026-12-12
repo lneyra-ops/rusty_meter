@@ -1031,16 +1031,28 @@ impl super::MyApp {
         let badge = match label.as_str() {
             "Cont" if self.curr_meas.is_finite() => {
                 if self.curr_meas <= self.cont_threshold as f64 {
-                    Some(("BEEP", GREEN, Color32::from_rgb(0x17, 0x5c, 0x32)))
+                    Some((
+                        crate::brand::tr("BEEP", "PITA"),
+                        GREEN,
+                        Color32::from_rgb(0x17, 0x5c, 0x32),
+                    ))
                 } else {
-                    Some(("OPEN", DIM, Color32::from_gray(40)))
+                    Some((
+                        crate::brand::tr("OPEN", "ABIERTO"),
+                        DIM,
+                        Color32::from_gray(40),
+                    ))
                 }
             }
             "Diode" if self.curr_meas.is_finite() => {
                 if crate::helpers::is_meter_overload(self.curr_meas, self.metermode) {
                     Some(("OL", DIM, Color32::from_gray(40)))
                 } else if self.curr_meas < 0.05 {
-                    Some(("SHORT", Color32::WHITE, Color32::from_rgb(0x8b, 0, 0)))
+                    Some((
+                        crate::brand::tr("SHORT", "CORTO"),
+                        Color32::WHITE,
+                        Color32::from_rgb(0x8b, 0, 0),
+                    ))
                 } else {
                     Some(("OK", GREEN, Color32::from_rgb(0x17, 0x5c, 0x32)))
                 }
@@ -1701,10 +1713,12 @@ impl super::MyApp {
 
     fn dib_auto_box(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.job.auto_mark, RichText::new("Auto").size(11.0))
-            .on_hover_text(
+            .on_hover_text(crate::brand::tr(
                 "Save a reading by itself once it holds steady (~1 s), with a sound. \
                  Lift the probes before the next point.",
-            );
+                "Guarda la lectura sola cuando se queda estable (~1 s), con un sonido. \
+                 Levanta las puntas antes del siguiente punto.",
+            ));
     }
 
     /// Indexes of marks for the History list beside the graph.
@@ -4066,11 +4080,14 @@ impl super::MyApp {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
             } else if ui
                 .add_enabled(connected, egui::Button::new(crate::brand::tr("Save a 1-minute meter log", "Guardar un registro del medidor de 1 minuto")))
-                .on_hover_text(
+                .on_hover_text(crate::brand::tr(
                     "Writes what the meter answers, and what RailMeter shows, to a text file \
                      in the save folder. Change the speed or range during the minute and \
                      note what the meter's screen shows, to compare.",
-                )
+                    "Escribe lo que responde el medidor y lo que muestra el programa en un \
+                     archivo de texto en la carpeta de guardado. Cambia la velocidad o el rango \
+                     durante el minuto y anota lo que muestra la pantalla del medidor.",
+                ))
                 .on_disabled_hover_text(crate::brand::tr("Connect to the meter first", "Conecta el medidor primero"))
                 .clicked()
             {
