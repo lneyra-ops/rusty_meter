@@ -320,7 +320,13 @@ pub struct Dm1107Stream {
     buf: Vec<u8>,
     last_text: Option<String>,
     last_mode_key: Option<String>,
+    /// When the last update was sent: a steady value is sent again at least
+    /// every REPEAT so the app doesn't take it for a lost meter.
+    last_emit: Option<std::time::Instant>,
 }
+
+/// Send an unchanged reading again this often (the app blanks after 3 s).
+const REPEAT: std::time::Duration = std::time::Duration::from_millis(1000);
 
 impl Dm1107Stream {
     pub fn new() -> Self {
@@ -613,7 +619,9 @@ pub fn feed_bytes(state: &mut Dm1107Stream, chunk: &[u8]) -> Vec<Dm1107LiveUpdat
             && (reading.confidence >= 50 || frame.display_kind == DisplayKind::Overload);
         let changed = state.last_text.as_deref() != Some(reading.text.as_str())
             || state.last_mode_key.as_deref() != Some(mode_key.as_str());
-        if usable && changed {
+        let due = state.last_emit.is_none_or(|t| t.elapsed() >= REPEAT);
+        if usable && (changed || due) {
+            state.last_emit = Some(std::time::Instant::now());
             let display = reading.text.clone();
             state.last_text = Some(display.clone());
             state.last_mode_key = Some(mode_key);
@@ -876,6 +884,10 @@ mod tests {
         assert_eq!(updates[0].value, Some(21.40));
         assert_eq!(updates[0].mode, MeterMode::Vdc);
         assert_eq!(updates[0].unit, "VDC");
+        assert!(feed_bytes(&mut stream, &frame).is_empty());
+        // steady value: sent again once REPEAT has passed
+        stream.last_emit = Some(std::time::Instant::now() - REPEAT);
+        assert_eq!(feed_bytes(&mut stream, &frame).len(), 1);
         assert!(feed_bytes(&mut stream, &frame).is_empty());
     }
 

@@ -1015,9 +1015,10 @@ impl super::MyApp {
         // read it back on the next row – a freeze that grew all day.) The
         // file is closed for good in app_close_requested.
         self.job_ui.recorder.flush();
-        // Save recording data if recording is active
+        // Save recording data if recording is active (in the background,
+        // only when there are new rows)
         if self.recording_active {
-            self.save_recording_data();
+            self.save_recording_background();
         }
         if self.scpi_is_psu {
             self.remember_psu_setpoints();

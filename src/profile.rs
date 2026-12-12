@@ -267,6 +267,47 @@ fn data_root() -> Option<PathBuf> {
     dir.parent().map(Path::to_path_buf)
 }
 
+/// The agent key file: in the app's own settings folder (only this Windows
+/// user can read it). Rewritten with a new key each time the agent starts.
+pub fn agent_token_path() -> Option<PathBuf> {
+    let dir = eframe::storage_dir(crate::brand::DATA_ID)?;
+    let dir = if DATA_SUB.is_empty() {
+        dir
+    } else {
+        dir.parent()?.to_path_buf()
+    };
+    Some(dir.join("agent.token"))
+}
+
+/// A new random agent key (128 bits from the OS-seeded hasher keys).
+pub fn new_agent_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let part = || {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+        );
+        h.finish()
+    };
+    format!("{:016x}{:016x}", part(), part())
+}
+
+/// The agent key for a client: RUSTY_METER_AGENT_TOKEN, else the key file.
+pub fn read_agent_token() -> Option<String> {
+    if let Ok(t) = std::env::var("RUSTY_METER_AGENT_TOKEN") {
+        let t = t.trim().to_owned();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    let t = fs::read_to_string(agent_token_path()?).ok()?;
+    let t = t.trim().to_owned();
+    (!t.is_empty()).then_some(t)
+}
+
 /// eframe's extra folder level inside a profile folder (Windows only).
 const DATA_SUB: &str = if cfg!(windows) { "data" } else { "" };
 

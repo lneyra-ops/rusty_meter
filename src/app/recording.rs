@@ -194,6 +194,7 @@ impl super::MyApp {
                             ui.add_space(10.0);
                             if ui.button("Clear Data").clicked() {
                                 self.recording_data.clear();
+                                self.recording_saved_len = 0;
                             }
 
                             // Data table
@@ -273,6 +274,16 @@ impl super::MyApp {
         let Some((channels, status)) = self.recording_snapshot() else {
             return;
         };
+        if self.recording_data.len() >= RECORDING_MAX_ROWS {
+            if self.recording_active {
+                self.recording_active = false;
+                self.save_recording_data();
+                self.dib.toast_pending = Some(format!(
+                    "Recording stopped at {RECORDING_MAX_ROWS} rows – saved. Start a new one to continue."
+                ));
+            }
+            return;
+        }
         let index = self.recording_data.len();
         self.recording_data.push(super::Record {
             index,
@@ -322,6 +333,17 @@ impl super::MyApp {
         if self.recording_data.is_empty() {
             return;
         }
+        // Let a running background save finish first, so its older copy can't
+        // land on top of this one.
+        let start = std::time::Instant::now();
+        while self
+            .recording_bg_busy
+            .load(std::sync::atomic::Ordering::Acquire)
+            && start.elapsed() < std::time::Duration::from_secs(30)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.recording_saved_len = self.recording_data.len();
         if self.recording_file_path.is_empty() {
             self.dib.toast_pending = Some("⚠ Recording not saved: no file name".into());
             return;
@@ -335,34 +357,115 @@ impl super::MyApp {
     /// Writes to `<file>.tmp` in the same folder, then renames over the real
     /// file, so a failure never destroys the previous export.
     fn write_recording_file(&self) -> Result<(), String> {
-        let target = PathBuf::from(&self.recording_file_path);
+        write_recording_file(
+            &self.recording_file_path,
+            &self.recording_data,
+            &self.recording_format,
+            &self.recording_timestamp_format,
+        )
+    }
+
+    /// The 30 s save while recording: only when there are new rows, and on a
+    /// background thread so a long recording never pauses the screen.
+    pub fn save_recording_background(&mut self) {
+        if let Some(e) = self
+            .recording_bg_error
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+        {
+            self.dib.toast_pending = Some(format!("⚠ Recording not saved: {e}"));
+        }
+        if self.recording_data.len() == self.recording_saved_len
+            || self.recording_file_path.is_empty()
+            || self
+                .recording_bg_busy
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
+        self.recording_saved_len = self.recording_data.len();
+        self.recording_bg_busy
+            .store(true, std::sync::atomic::Ordering::Release);
+        let data = self.recording_data.clone();
+        let path = self.recording_file_path.clone();
+        let fmt = self.recording_format.clone();
+        let ts = self.recording_timestamp_format.clone();
+        let busy = self.recording_bg_busy.clone();
+        let err = self.recording_bg_error.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = write_recording_file_tmp(&path, &data, &fmt, &ts, ".bg.tmp") {
+                log::error!("recording not saved: {e}");
+                if let Ok(mut g) = err.lock() {
+                    *g = Some(e);
+                }
+            }
+            busy.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+}
+
+/// Most rows the old Recording window keeps; at the limit it saves and stops.
+pub(super) const RECORDING_MAX_ROWS: usize = 500_000;
+
+fn write_recording_file(
+    file: &str,
+    data: &[super::Record],
+    format: &super::RecordingFormat,
+    ts_format: &super::TimestampFormat,
+) -> Result<(), String> {
+    write_recording_file_tmp(file, data, format, ts_format, ".tmp")
+}
+
+fn write_recording_file_tmp(
+    file: &str,
+    data: &[super::Record],
+    format: &super::RecordingFormat,
+    ts_format: &super::TimestampFormat,
+    tmp_ext: &str,
+) -> Result<(), String> {
+    {
+        let target = PathBuf::from(file);
         let mut tmp_name = target
             .file_name()
             .map(|n| n.to_os_string())
             .unwrap_or_default();
-        tmp_name.push(".tmp");
+        tmp_name.push(tmp_ext);
         let tmp = target.with_file_name(tmp_name);
-        let res = self
-            .write_recording_to(&tmp.to_string_lossy())
+        let res = write_recording_to(&tmp.to_string_lossy(), data, format, ts_format)
             .and_then(|()| std::fs::rename(&tmp, &target).map_err(|e| e.to_string()));
         if res.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
         res
     }
+}
 
-    fn write_recording_to(&self, path: &str) -> Result<(), String> {
-        let (ch_names, st_names) = recording_column_names(&self.recording_data);
-        let legacy = is_legacy_layout(&self.recording_data);
+fn format_record_timestamp(ts_format: &super::TimestampFormat, record: &super::Record) -> String {
+    match ts_format {
+        super::TimestampFormat::Rfc3339 => record.timestamp.to_rfc3339(),
+        super::TimestampFormat::Unix => record.timestamp.timestamp().to_string(),
+    }
+}
+
+fn write_recording_to(
+    path: &str,
+    data: &[super::Record],
+    format: &super::RecordingFormat,
+    ts_format: &super::TimestampFormat,
+) -> Result<(), String> {
+    {
+        let (ch_names, st_names) = recording_column_names(data);
+        let legacy = is_legacy_layout(data);
         let headers = export_headers(legacy, &ch_names, &st_names);
 
-        match self.recording_format {
+        match format {
             super::RecordingFormat::Csv => {
                 let file = File::create(path).map_err(|e| e.to_string())?;
                 let mut writer = WriterBuilder::new().from_writer(file);
                 writer.write_record(&headers).map_err(|e| e.to_string())?;
-                for record in &self.recording_data {
-                    let ts = self.format_record_timestamp(record);
+                for record in data {
+                    let ts = format_record_timestamp(ts_format, record);
                     let cells = export_cells(record, legacy, &ch_names, &st_names, &ts);
                     writer.write_record(&cells).map_err(|e| e.to_string())?;
                 }
@@ -370,11 +473,10 @@ impl super::MyApp {
             }
             super::RecordingFormat::Json => {
                 let file = File::create(path).map_err(|e| e.to_string())?;
-                let records: Vec<serde_json::Value> = self
-                    .recording_data
+                let records: Vec<serde_json::Value> = data
                     .iter()
                     .map(|record| {
-                        let timestamp_value = match self.recording_timestamp_format {
+                        let timestamp_value = match ts_format {
                             super::TimestampFormat::Rfc3339 => {
                                 serde_json::Value::String(record.timestamp.to_rfc3339())
                             }
@@ -395,8 +497,8 @@ impl super::MyApp {
                         .write_string(0, col as u16, title, None)
                         .map_err(|e| e.to_string())?;
                 }
-                for (i, record) in self.recording_data.iter().enumerate() {
-                    let ts = self.format_record_timestamp(record);
+                for (i, record) in data.iter().enumerate() {
+                    let ts = format_record_timestamp(ts_format, record);
                     let cells = export_cells(record, legacy, &ch_names, &st_names, &ts);
                     let row = (i + 1) as u32;
                     for (col, cell) in cells.iter().enumerate() {
@@ -421,15 +523,8 @@ impl super::MyApp {
                 workbook.close().map_err(|e| e.to_string())?;
             }
         }
-        Ok(())
     }
-
-    fn format_record_timestamp(&self, record: &super::Record) -> String {
-        match self.recording_timestamp_format {
-            super::TimestampFormat::Rfc3339 => record.timestamp.to_rfc3339(),
-            super::TimestampFormat::Unix => record.timestamp.timestamp().to_string(),
-        }
-    }
+    Ok(())
 }
 
 const RECORDING_INTERVAL_MIN_MS: u64 = 50;
@@ -739,5 +834,31 @@ mod tests {
         assert_eq!(v["status"].as_array().unwrap().len(), 5);
         assert_eq!(v["channels"][1]["name"], "I");
         assert_eq!(v["status"][1]["value"], "CV");
+    }
+
+    #[test]
+    fn background_file_write_keeps_all_rows() {
+        let dir = std::env::temp_dir().join(format!("rm_rec_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec.csv");
+        let data: Vec<_> = (0..3)
+            .map(|i| {
+                let mut r = dmm_record();
+                r.index = i;
+                r
+            })
+            .collect();
+        write_recording_file_tmp(
+            &path.to_string_lossy(),
+            &data,
+            &super::super::RecordingFormat::Csv,
+            &super::super::TimestampFormat::Rfc3339,
+            ".bg.tmp",
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 4, "header + 3 rows");
+        assert!(!dir.join("rec.csv.bg.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

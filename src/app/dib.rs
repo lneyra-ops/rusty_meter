@@ -183,6 +183,8 @@ pub struct DibUi {
     pub toast_pending: Option<String>,
     /// Error from the background network copy, shown as a message.
     pub net_err: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// A background rename/edit of an older day file that failed.
+    pub rewrite_err: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// Background network copies still running (waited for on close).
     pub net_threads: Vec<std::thread::JoinHandle<()>>,
     /// Excel reports being built in the background.
@@ -263,6 +265,7 @@ impl Default for DibUi {
             toast: None,
             toast_pending: None,
             net_err: Default::default(),
+            rewrite_err: Default::default(),
             net_threads: Vec::new(),
             reports: Vec::new(),
             marks_gen: 0,
@@ -2451,23 +2454,67 @@ impl super::MyApp {
                 None => by_file.push((m.file.clone(), vec![m.ts_raw.clone()])),
             }
         }
-        // the open file must be closed before rewriting it
-        self.job_ui.recorder.close();
+        // The file being recorded is changed in memory (saved in the
+        // background); other files are rewritten on a background thread, so
+        // a big day file never pauses the screen.
         let mut ok = true;
+        let mut later: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
         for (f, ts) in by_file {
-            if !f.exists() {
-                continue; // mark not saved to a file (no job): renamed in memory only
+            let twin = file_twin(&f);
+            let mut in_memory = None;
+            for p in [Some(f.clone()), twin.clone()].into_iter().flatten() {
+                let ts2 = ts.clone();
+                let name = text.to_owned();
+                if let Some(n) = self.job_ui.recorder.edit_open(&p, move |rows| {
+                    let mut n = 0;
+                    for r in rows.iter_mut() {
+                        if r.kind == "mark" && ts2.iter().any(|t| t == &r.ts_raw) {
+                            r.line = name.clone();
+                            n += 1;
+                        }
+                    }
+                    n
+                }) {
+                    in_memory = Some(n);
+                    break;
+                }
             }
-            // Ok(0) = none of those readings were found in the file.
-            let n: usize = [Some(f.clone()), file_twin(&f)]
-                .into_iter()
+            match in_memory {
+                Some(0) => ok = false,
+                Some(_) => {}
+                None if !f.exists() && !twin.as_ref().is_some_and(|t| t.exists()) => {
+                    // mark not saved to a file (no job): renamed in memory only
+                }
+                None => later.push((f, ts)),
+            }
+        }
+        if !later.is_empty() {
+            let paths: Vec<std::path::PathBuf> = later
+                .iter()
+                .flat_map(|(f, _)| [Some(f.clone()), file_twin(f)])
                 .flatten()
-                .filter(|p| p.is_file())
-                .map(|p| history::rename_line(&p, &ts, text).unwrap_or(0))
-                .sum();
-            if n == 0 {
-                ok = false;
-            }
+                .collect();
+            let name = text.to_owned();
+            let err = self.dib.rewrite_err.clone();
+            self.job_ui.recorder.rewrite_background(&paths, move || {
+                for (f, ts) in later {
+                    let n: usize = [Some(f.clone()), file_twin(&f)]
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p.is_file())
+                        .map(|p| history::rename_line(&p, &ts, &name).unwrap_or(0))
+                        .sum();
+                    if n == 0 {
+                        *err.lock().unwrap_or_else(|e| e.into_inner()) = Some(
+                            crate::brand::tr(
+                                "⚠ Could not rename in the file",
+                                "⚠ No se pudo renombrar en el archivo",
+                            )
+                            .to_owned(),
+                        );
+                    }
+                }
+            });
         }
         if !ok {
             // Show what the files really hold, not the unsaved new name.
@@ -2785,6 +2832,12 @@ impl super::MyApp {
                 .color(Color32::from_gray(110)),
             );
             if let Some(e) = self.dib.net_err.lock().unwrap().take() {
+                self.dib.toast_pending = Some(e);
+            }
+            let rewrite_err = self.dib.rewrite_err.lock().unwrap().take();
+            if let Some(e) = rewrite_err {
+                // show what the files really hold
+                self.dib_reload_marks();
                 self.dib.toast_pending = Some(e);
             }
             if let Some(msg) = self.dib.toast_pending.take() {
@@ -4519,26 +4572,58 @@ impl super::MyApp {
     fn dib_apply_change(&mut self, i: usize, c: &history::Change, now: f64) {
         let m = self.dib.marks[i].clone();
         if !m.unsaved {
-            // the open file must be closed before rewriting it
-            self.job_ui.recorder.close();
             // a reading saved while the file was open in Excel can be in both
-            // the day file and its _part2 file: change it in both
-            let n: usize = [Some(m.file.clone()), file_twin(&m.file)]
+            // the day file and its _part2 file: change it in both. The file
+            // being recorded is changed in memory; others in the background.
+            let files: Vec<std::path::PathBuf> = [Some(m.file.clone()), file_twin(&m.file)]
                 .into_iter()
                 .flatten()
-                .filter(|f| f.is_file())
-                .map(|f| history::change_mark(&f, &m.ts_raw, c).unwrap_or(0))
-                .sum();
-            if n == 0 {
-                self.dib_reload_marks();
-                self.dib_toast(
-                    crate::brand::tr(
-                        "⚠ Could not change the reading in its file (open in Excel?)",
-                        "⚠ No se pudo cambiar la lectura en su archivo (¿abierto en Excel?)",
-                    ),
-                    now,
-                );
-                return;
+                .collect();
+            let mut in_memory = None;
+            for p in &files {
+                let ts = m.ts_raw.clone();
+                let ch = c.clone();
+                if let Some(n) = self
+                    .job_ui
+                    .recorder
+                    .edit_open(p, move |rows| history::change_rows(rows, &ts, &ch))
+                {
+                    in_memory = Some(n);
+                    break;
+                }
+            }
+            let fail = crate::brand::tr(
+                "⚠ Could not change the reading in its file (open in Excel?)",
+                "⚠ No se pudo cambiar la lectura en su archivo (¿abierto en Excel?)",
+            );
+            match in_memory {
+                Some(0) => {
+                    self.dib_reload_marks();
+                    self.dib_toast(fail, now);
+                    return;
+                }
+                Some(_) => {}
+                None if !files.iter().any(|f| f.is_file()) => {
+                    self.dib_reload_marks();
+                    self.dib_toast(fail, now);
+                    return;
+                }
+                None => {
+                    let ts = m.ts_raw.clone();
+                    let ch = c.clone();
+                    let err = self.dib.rewrite_err.clone();
+                    let paths = files.clone();
+                    self.job_ui.recorder.rewrite_background(&paths, move || {
+                        let n: usize = files
+                            .iter()
+                            .filter(|f| f.is_file())
+                            .map(|f| history::change_mark(f, &ts, &ch).unwrap_or(0))
+                            .sum();
+                        if n == 0 {
+                            *err.lock().unwrap_or_else(|e| e.into_inner()) = Some(fail.to_owned());
+                        }
+                    });
+                }
             }
         }
         self.dib.marks_gen += 1;

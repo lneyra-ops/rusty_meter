@@ -224,6 +224,7 @@ fn forward_tool(name: &str, args: &Value, endpoint: &str) -> Result<Value, Strin
         ocp: finite_f32(args.get("ocp")),
         on: args.get("on").and_then(Value::as_bool),
         name: args.get("name").and_then(Value::as_str).map(str::to_owned),
+        token: None,
     };
     if request.op.is_empty() {
         return Err("tool name is empty".into());
@@ -237,6 +238,14 @@ fn finite_f32(value: Option<&Value>) -> Option<f32> {
 }
 
 pub fn query_app(endpoint: &str, request: &LineRequest) -> Result<Value, String> {
+    let mut with_key;
+    let request = if request.token.is_none() {
+        with_key = request.clone();
+        with_key.token = crate::profile::read_agent_token();
+        &with_key
+    } else {
+        request
+    };
     let addr = endpoint
         .to_socket_addrs()
         .map_err(|err| format!("bad agent endpoint {endpoint}: {err}"))?

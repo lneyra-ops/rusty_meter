@@ -240,6 +240,13 @@ pub struct MyApp {
     scpi_macros: Vec<ScpiMacro>,
     #[serde(skip)]
     recording_data: Vec<Record>, // Do not persist recording data
+    /// Rows already in the file (30 s background saves skip when unchanged)
+    #[serde(skip)]
+    recording_saved_len: usize,
+    #[serde(skip)]
+    recording_bg_busy: Arc<std::sync::atomic::AtomicBool>,
+    #[serde(skip)]
+    recording_bg_error: Arc<Mutex<Option<String>>>,
     #[serde(skip)]
     recording_data_len: usize, // Do not persist, tracks length of recording_data for auto-scroll
     #[serde(skip)]
@@ -584,6 +591,9 @@ impl Default for MyApp {
             recording_active: false,
             recording_timestamp_format: TimestampFormat::Rfc3339, // Default to RFC3339
             recording_data: vec![],                               // Initialize empty, not persisted
+            recording_saved_len: 0,
+            recording_bg_busy: Default::default(),
+            recording_bg_error: Default::default(),
             recording_data_len: 0, // Initialize to 0, tracks length of recording_data
             serial_rx: None,
             serial_tx: None,

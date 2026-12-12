@@ -256,8 +256,8 @@ fn mode_and_unit(flags: &Es519xxFlags, exp: i32) -> Option<(MeterMode, &'static 
         return Some((MeterMode::Duty, "%"));
     }
     if flags.is_voltage {
-        // Only the finest voltage ranges are mV (exp -4 / -5); exp -3 is still volts.
-        if exp <= -4 {
+        // Full scale = 22000 counts × 10^exp: exp -5 = 220.00 mV; exp -4 = 2.2000 V.
+        if exp <= -5 {
             return Some(if flags.is_ac {
                 (MeterMode::Vac, "mVAC")
             } else {
@@ -271,14 +271,17 @@ fn mode_and_unit(flags: &Es519xxFlags, exp: i32) -> Option<(MeterMode, &'static 
         });
     }
     if flags.is_current {
-        if flags.is_micro || exp <= -6 {
+        // Flags first; else by range: exp -8/-7 = µA, -6/-5 = mA, -4 and up = A.
+        let micro = flags.is_micro || (!flags.is_milli && exp <= -7);
+        let milli = !micro && (flags.is_milli || (-6..=-5).contains(&exp));
+        if micro {
             return Some(if flags.is_ac {
                 (MeterMode::Aac, "uAAC")
             } else {
                 (MeterMode::Adc, "uADC")
             });
         }
-        if flags.is_milli || exp <= -3 {
+        if milli {
             return Some(if flags.is_ac {
                 (MeterMode::Aac, "mAAC")
             } else {
@@ -295,23 +298,23 @@ fn mode_and_unit(flags: &Es519xxFlags, exp: i32) -> Option<(MeterMode, &'static 
         // Range exponent → unit annunciator on the meter (for auto-scale off display).
         // EXPONENTS_RES (full scale = 22000 counts * 10^exp): exp 2 = 2.2 MΩ,
         // exp 3 = 22 MΩ, exp 4 = 220 MΩ. Table max is 4, so the old `>= 6` never hit.
+        // exp -2 = 220.00 Ω, -1 = 2.2000 kΩ, 0 = 22.000 kΩ, 1 = 220.00 kΩ, 2+ = MΩ.
         let unit = if exp >= 2 {
             "MOhm"
-        } else if exp >= 1 {
+        } else if exp >= -1 {
             "kOhm"
-        } else if exp <= -3 {
-            "mOhm"
         } else {
             "Ohm"
         };
         return Some((MeterMode::Res, unit));
     }
     if flags.is_capacitance {
+        // exp -12 = 22.000 nF, -11 = 220.00 nF, -10..-8 = 2.2 / 22 / 220 µF,
+        // -7..-5 = 2.2 / 22 / 220 mF.
         let unit = match exp {
-            -12 | -11 => "pF",
-            -10 => "nF",
-            -9..=-7 => "uF",
-            -6 | -5 => "mF",
+            ..=-11 => "nF",
+            -10..=-8 => "uF",
+            -7..=-5 => "mF",
             _ => "F",
         };
         return Some((MeterMode::Cap, unit));
@@ -463,6 +466,30 @@ mod tests {
         );
         assert_eq!(reading.mode, MeterMode::Temp);
         assert_eq!(reading.unit, "°F");
+    }
+
+    #[test]
+    fn range_units_match_the_meter_screen() {
+        let f = |v: bool, c: bool, r: bool, cap: bool| Es519xxFlags {
+            is_voltage: v,
+            is_current: c,
+            is_resistance: r,
+            is_capacitance: cap,
+            ..Default::default()
+        };
+        let u = |fl: &Es519xxFlags, e: i32| mode_and_unit(fl, e).unwrap().1;
+        assert_eq!(u(&f(true, false, false, false), -5), "mVDC"); // 220.00 mV
+        assert_eq!(u(&f(true, false, false, false), -4), "VDC"); // 2.2000 V
+        assert_eq!(u(&f(false, true, false, false), -8), "uADC");
+        assert_eq!(u(&f(false, true, false, false), -6), "mADC"); // 22.000 mA
+        assert_eq!(u(&f(false, true, false, false), -4), "ADC");
+        assert_eq!(u(&f(false, false, true, false), -2), "Ohm");
+        assert_eq!(u(&f(false, false, true, false), -1), "kOhm"); // 2.2000 kΩ
+        assert_eq!(u(&f(false, false, true, false), 0), "kOhm");
+        assert_eq!(u(&f(false, false, true, false), 2), "MOhm");
+        assert_eq!(u(&f(false, false, false, true), -12), "nF"); // 22.000 nF
+        assert_eq!(u(&f(false, false, false, true), -10), "uF"); // 2.2000 µF
+        assert_eq!(u(&f(false, false, false, true), -7), "mF"); // 2.2000 mF
     }
 
     #[test]

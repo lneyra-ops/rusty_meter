@@ -33,6 +33,9 @@ pub struct LineRequest {
     pub on: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Secret key from the app's agent.token file; requests without it are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -102,6 +105,7 @@ mod tests {
             ocp: None,
             on: None,
             name: None,
+            token: Some("k".to_owned()),
         };
         let line = serde_json::to_string(&req).unwrap();
         let parsed = parse_request(&line).unwrap();

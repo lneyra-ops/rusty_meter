@@ -169,6 +169,7 @@ pub fn rename_line(file: &Path, ts_list: &[String], new_line: &str) -> std::io::
 }
 
 /// What to do with one marked reading in its file.
+#[derive(Clone)]
 pub enum Change {
     /// New value, shown text, line, note, "edited" text.
     Edit {
@@ -191,10 +192,20 @@ pub fn change_mark(file: &Path, ts_raw: &str, change: &Change) -> std::io::Resul
         ));
     }
     let mut rows = super::store::read_file(file);
+    let changed = change_rows(&mut rows, ts_raw, change);
+    if changed > 0 {
+        super::store::write_file(file, &rows)?;
+    }
+    Ok(changed)
+}
+
+/// Edit or delete the marked reading with this timestamp in `rows`.
+/// Returns how many rows changed.
+pub fn change_rows(rows: &mut Vec<super::store::Rec>, ts_raw: &str, change: &Change) -> usize {
     let hit = |r: &super::store::Rec| r.kind == "mark" && r.ts_raw == ts_raw;
     let changed = rows.iter().filter(|r| hit(r)).count();
     if changed == 0 {
-        return Ok(0);
+        return 0;
     }
     match change {
         Change::Delete => rows.retain(|r| !hit(r)),
@@ -214,8 +225,7 @@ pub fn change_mark(file: &Path, ts_raw: &str, change: &Change) -> std::io::Resul
             }
         }
     }
-    super::store::write_file(file, &rows)?;
-    Ok(changed)
+    changed
 }
 
 /// Split shown text like "12.5063 kOhm" into the number and its unit, and

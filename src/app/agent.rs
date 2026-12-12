@@ -797,6 +797,21 @@ impl super::MyApp {
         let Some(cmd_tx) = self.agent_cmd_tx.clone() else {
             return;
         };
+        // New secret key for this run, written where only this Windows user
+        // can read it; the MCP helper reads it from there.
+        let token = crate::profile::new_agent_token();
+        let saved = crate::profile::agent_token_path().map(|p| {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            std::fs::write(&p, &token)
+        });
+        if !matches!(saved, Some(Ok(()))) {
+            self.agent_bind_error = Some("could not save the agent key file".to_owned());
+            self.agent_bind_failed_port = Some(port);
+            return;
+        }
+        let token: Arc<str> = token.into();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let (ready_tx, ready_rx) = oneshot::channel();
         tokio::spawn(async move {
@@ -808,7 +823,7 @@ impl super::MyApp {
                 }
             };
             let _ = ready_tx.send(Ok(()));
-            serve(listener, shutdown_rx, published, cmd_tx).await;
+            serve(listener, shutdown_rx, published, cmd_tx, token).await;
         });
         self.agent_server = AgentServer::Starting {
             port,
@@ -926,6 +941,7 @@ async fn serve(
     mut shutdown: oneshot::Receiver<()>,
     published: Arc<RwLock<Published>>,
     cmd_tx: mpsc::Sender<Pending>,
+    token: Arc<str>,
 ) {
     loop {
         tokio::select! {
@@ -941,8 +957,9 @@ async fn serve(
                 };
                 let published = published.clone();
                 let cmd_tx = cmd_tx.clone();
+                let token = token.clone();
                 tokio::spawn(async move {
-                    let _ = handle_socket(socket, published, cmd_tx).await;
+                    let _ = handle_socket(socket, published, cmd_tx, token).await;
                 });
             }
         }
@@ -953,6 +970,7 @@ async fn handle_socket(
     socket: tokio::net::TcpStream,
     published: Arc<RwLock<Published>>,
     cmd_tx: mpsc::Sender<Pending>,
+    token: Arc<str>,
 ) -> std::io::Result<()> {
     let _ = socket.set_nodelay(true);
     let (read_half, mut write_half) = socket.into_split();
@@ -966,6 +984,13 @@ async fn handle_socket(
             LineResponse::failure(0, "agent request is too large").to_line()
         }
         Ok(Ok(_)) => match agent_proto::parse_request(&line) {
+            Ok(request) if request.token.as_deref() != Some(&*token) => {
+                LineResponse::failure(
+                    request.id,
+                    "agent key missing or wrong – restart the MCP helper after the app starts the agent",
+                )
+                .to_line()
+            }
             Ok(request) => handle_line(request, &published, &cmd_tx).await.to_line(),
             Err(err) => LineResponse::failure(0, err).to_line(),
         },

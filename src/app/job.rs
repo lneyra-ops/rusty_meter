@@ -417,9 +417,10 @@ impl Recorder {
         if self.path.as_deref() == Some(path) {
             return Ok(());
         }
-        // reopened right after closing: let its last save finish first
+        // reopened right after closing: let its last save (and any background
+        // rewrite of it) finish first
         self.closing.retain(|(_, d)| !d.is_done() || d.has_error());
-        if let Some((_, d)) = self.closing.iter().find(|(p, _)| p == path) {
+        for (_, d) in self.closing.iter().filter(|(p, _)| p == path) {
             d.wait();
         }
         // the file open before: save it in the background (don't wait for it
@@ -666,6 +667,60 @@ impl Recorder {
             .map(|r| r.device.clone())
             .unwrap_or_default();
         Some((path, (device, self.rows.len() as u64, marked)))
+    }
+
+    /// Change rows of `path` in memory when it is the file being recorded
+    /// (the normal background save writes it, at once). `f` returns how many
+    /// rows it changed. None = not the open file (or it couldn't be read).
+    pub fn edit_open(
+        &mut self,
+        path: &Path,
+        f: impl FnOnce(&mut Vec<Rec>) -> usize,
+    ) -> Option<usize> {
+        if self.path.as_deref() != Some(path) || self.main_unread {
+            return None;
+        }
+        let before = self.rows.len();
+        let n = f(&mut self.rows);
+        // deleted rows were already in the file: keep part2's start right
+        self.saved = self
+            .saved
+            .saturating_sub(before.saturating_sub(self.rows.len()));
+        if n > 0 {
+            let now = std::time::Instant::now();
+            self.dirty_at = Some(now.checked_sub(SAVE_EVERY).unwrap_or(now));
+            let _ = self.checkpoint();
+        }
+        Some(n)
+    }
+
+    /// Run `job` (rewrites files on disk that are not being recorded) on a
+    /// background thread after any pending save of those files. Opening one of
+    /// `paths` again waits until it is done.
+    pub fn rewrite_background(
+        &mut self,
+        paths: &[PathBuf],
+        job: impl FnOnce() + Send + 'static,
+    ) -> SaveDone {
+        let waits: Vec<SaveDone> = self
+            .closing
+            .iter()
+            .filter(|(p, _)| paths.contains(p))
+            .map(|(_, d)| d.clone())
+            .collect();
+        let done = SaveDone::default();
+        let guard = SetOnDrop(done.clone());
+        std::thread::spawn(move || {
+            let _guard = guard;
+            for w in waits {
+                w.wait();
+            }
+            job();
+        });
+        for p in paths {
+            self.closing.push((p.clone(), done.clone()));
+        }
+        done
     }
 
     /// Save everything now and forget the file (next write loads it again).
@@ -1247,6 +1302,89 @@ mod tests {
         rec.close();
         assert_eq!(super::super::store::read_file(&path).len(), 2001);
         assert!(!rec.busy());
+    }
+
+    #[test]
+    fn edit_open_changes_the_recorded_file_without_closing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-5_2026-12-12.xlsx");
+        let mut rec = Recorder::default();
+        let mark = Row {
+            kind: "mark",
+            line: "OLD".into(),
+            ..Default::default()
+        };
+        rec.write(&path, &mark).unwrap();
+        rec.write(
+            &path,
+            &Row {
+                kind: "auto",
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rec.checkpoint().wait();
+        let n = rec.edit_open(&path, |rows| {
+            let mut n = 0;
+            for r in rows.iter_mut().filter(|r| r.kind == "mark") {
+                r.line = "NEW".into();
+                n += 1;
+            }
+            n
+        });
+        assert_eq!(n, Some(1));
+        assert!(rec.is_open(), "not closed");
+        rec.write(
+            &path,
+            &Row {
+                kind: "auto",
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rec.close();
+        let rows = super::super::store::read_file(&path);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.iter().find(|r| r.kind == "mark").unwrap().line, "NEW");
+        // another file is not the open one
+        assert_eq!(rec.edit_open(&dir.path().join("other.xlsx"), |_| 1), None);
+    }
+
+    #[test]
+    fn reopening_waits_for_a_background_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BMP-WO-6_2026-12-11.xlsx");
+        let mut rec = Recorder::default();
+        rec.write(
+            &path,
+            &Row {
+                kind: "mark",
+                line: "A".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rec.close();
+        let p2 = path.clone();
+        rec.rewrite_background(&[path.clone()], move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let mut rows = super::super::store::read_file(&p2);
+            rows[0].line = "B".into();
+            super::super::store::write_file(&p2, &rows).unwrap();
+        });
+        // writing to it again must not start before the rewrite is done
+        rec.write(
+            &path,
+            &Row {
+                kind: "auto",
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rec.close();
+        let rows = super::super::store::read_file(&path);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].line, "B");
     }
 
     #[test]
