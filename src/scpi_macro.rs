@@ -200,20 +200,16 @@ pub fn range_table_meter(idn: &str) -> String {
 
 pub fn bootstrap_commands(family: ScpiFamily, s: &BootstrapSettings) -> Vec<String> {
     match family {
+        // Connecting must not change how the meter measures: it keeps its
+        // own sampling rate, beeper and thresholds (the app reads them back
+        // with RATE? / SYST:BEEP:STATe?). Commands go out only when the user
+        // changes something in the app.
         ScpiFamily::OwonMeas => {
-            let mut cmds = vec![
-                format!("RATE {}\n", s.rate_opt),
-                format!(
-                    "SYST:BEEP:STATe {}\n",
-                    if s.beeper_enabled { "ON" } else { "OFF" }
-                ),
-                format!("CONT:THREshold {}\n", s.cont_threshold),
-                format!("DIOD:THREshold {}\n", s.diod_threshold),
-            ];
             if s.lock_remote {
-                cmds.push("SYST:REM\n".to_owned());
+                vec!["SYST:REM\n".to_owned()]
+            } else {
+                Vec::new()
             }
-            cmds
         }
         ScpiFamily::SpePsu => {
             let mut cmds = Vec::new();
@@ -618,30 +614,12 @@ mod tests {
     }
 
     #[test]
-    fn bootstrap_meas_replays_ui_settings() {
+    fn connecting_does_not_change_meter_settings() {
         let cmds = bootstrap_commands(ScpiFamily::OwonMeas, &settings());
-        assert_eq!(
-            cmds,
-            vec![
-                "RATE F\n".to_owned(),
-                "SYST:BEEP:STATe ON\n".to_owned(),
-                "CONT:THREshold 50\n".to_owned(),
-                "DIOD:THREshold 2\n".to_owned(),
-                "SYST:REM\n".to_owned(),
-            ]
-        );
-    }
-
-    #[test]
-    fn bootstrap_meas_omits_rem_when_unlocked() {
+        assert_eq!(cmds, vec!["SYST:REM\n".to_owned()]);
         let mut s = settings();
         s.lock_remote = false;
-        s.beeper_enabled = false;
-        s.rate_opt = "S".into();
-        let cmds = bootstrap_commands(ScpiFamily::OwonMeas, &s);
-        assert_eq!(cmds[0], "RATE S\n");
-        assert_eq!(cmds[1], "SYST:BEEP:STATe OFF\n");
-        assert!(!cmds.iter().any(|c| c.contains("SYST:REM")));
+        assert!(bootstrap_commands(ScpiFamily::OwonMeas, &s).is_empty());
     }
 
     #[test]
