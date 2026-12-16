@@ -205,10 +205,12 @@ pub fn bootstrap_commands(family: ScpiFamily, s: &BootstrapSettings) -> Vec<Stri
         // with RATE? / SYST:BEEP:STATe?). Commands go out only when the user
         // changes something in the app.
         ScpiFamily::OwonMeas => {
+            // Keys locked only if the user asked for it; otherwise make sure
+            // the front panel is free (also after an older build locked it).
             if s.lock_remote {
                 vec!["SYST:REM\n".to_owned()]
             } else {
-                Vec::new()
+                vec!["SYST:LOC\n".to_owned()]
             }
         }
         ScpiFamily::SpePsu => {
@@ -619,7 +621,10 @@ mod tests {
         assert_eq!(cmds, vec!["SYST:REM\n".to_owned()]);
         let mut s = settings();
         s.lock_remote = false;
-        assert!(bootstrap_commands(ScpiFamily::OwonMeas, &s).is_empty());
+        assert_eq!(
+            bootstrap_commands(ScpiFamily::OwonMeas, &s),
+            vec!["SYST:LOC\n".to_owned()]
+        );
     }
 
     #[test]

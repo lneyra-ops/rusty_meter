@@ -215,7 +215,11 @@ pub struct MyApp {
     rst_on_disconnect: bool, // Persistent, whther to send RST SCPI cmd on disconnect
     cont_threshold: u32,     // Persistent continuity threshold (0-1000 ohms)
     diod_threshold: f32,     // Persistent diode threshold (0-3.0 volts)
-    lock_remote: bool,       // Persistent, whether to lock meter in remote mode
+    /// Lock the meter's own keys while connected. Off by default: the meter
+    /// stays usable from its front panel. (Saved under a new name so the old
+    /// default "on" is not carried over.)
+    #[serde(rename = "lock_meter_keys")]
+    lock_remote: bool,
     #[serde(default)]
     psu_set_v: f32,
     #[serde(default)]
@@ -628,7 +632,7 @@ impl Default for MyApp {
             rst_on_disconnect: true, // Default to on, can be disabled in settings
             cont_threshold: 50,      // Default continuity threshold: 50 ohms
             diod_threshold: 2.0,     // Default diode threshold: 2.0 volts (mid-range)
-            lock_remote: true,       // Default to locking remote mode
+            lock_remote: false,      // meter keys stay usable
             psu_set_v: 0.0,
             psu_set_i: 0.0,
             psu_ovp: 0.0,
@@ -1214,23 +1218,12 @@ impl MyApp {
         if !cmd.is_empty() {
             self.queue_scpi(cmd, true);
         }
-        if mode.with_beeper_threshold() {
-            // diode never beeps (see beeper_policy)
-            self.diode_muted = mode == MeterMode::Diod;
-            self.queue_scpi(
-                if self.beeper_enabled && mode != MeterMode::Diod {
-                    "SYST:BEEP:STATe ON\n"
-                } else {
-                    "SYST:BEEP:STATe OFF\n"
-                },
-                true,
-            );
-            let threshold_cmd = if mode == MeterMode::Cont {
-                format!("CONT:THREshold {}\n", self.cont_threshold)
-            } else {
-                format!("DIOD:THREshold {}\n", self.diod_threshold)
-            };
-            self.queue_scpi(threshold_cmd, true);
+        // Only the mode is sent, like pressing the mode key on the meter:
+        // its beeper and thresholds stay as they are. Diode is the exception,
+        // it must never beep (see beeper_policy).
+        if mode == MeterMode::Diod {
+            self.diode_muted = true;
+            self.queue_scpi("SYST:BEEP:STATe OFF\n", true);
         }
     }
 
