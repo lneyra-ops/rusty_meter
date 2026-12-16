@@ -209,10 +209,13 @@ pub struct MyApp {
     graph_update_interval_ms: u64, // Persistent, adjustable via slider in main GUI
     graph_update_interval_max: u64, // Persistent, maximum for graph update interval slider
     beeper_enabled: bool,          // Persistent, beeper state
-    rst_on_disconnect: bool,       // Persistent, whther to send RST SCPI cmd on disconnect
-    cont_threshold: u32,           // Persistent continuity threshold (0-1000 ohms)
-    diod_threshold: f32,           // Persistent diode threshold (0-3.0 volts)
-    lock_remote: bool,             // Persistent, whether to lock meter in remote mode
+    /// The app turned the meter's beeper off because it is in diode mode.
+    #[serde(skip)]
+    diode_muted: bool,
+    rst_on_disconnect: bool, // Persistent, whther to send RST SCPI cmd on disconnect
+    cont_threshold: u32,     // Persistent continuity threshold (0-1000 ohms)
+    diod_threshold: f32,     // Persistent diode threshold (0-3.0 volts)
+    lock_remote: bool,       // Persistent, whether to lock meter in remote mode
     #[serde(default)]
     psu_set_v: f32,
     #[serde(default)]
@@ -621,10 +624,11 @@ impl Default for MyApp {
             graph_update_interval_ms: 20, // Default to 20ms for ~50 FPS
             graph_update_interval_max: 1000, // Default maximum of 1000ms
             beeper_enabled: true,         // Default to on, per meter spec
-            rst_on_disconnect: true,      // Default to on, can be disabled in settings
-            cont_threshold: 50,           // Default continuity threshold: 50 ohms
-            diod_threshold: 2.0,          // Default diode threshold: 2.0 volts (mid-range)
-            lock_remote: true,            // Default to locking remote mode
+            diode_muted: false,
+            rst_on_disconnect: true, // Default to on, can be disabled in settings
+            cont_threshold: 50,      // Default continuity threshold: 50 ohms
+            diod_threshold: 2.0,     // Default diode threshold: 2.0 volts (mid-range)
+            lock_remote: true,       // Default to locking remote mode
             psu_set_v: 0.0,
             psu_set_i: 0.0,
             psu_ovp: 0.0,
@@ -908,6 +912,32 @@ impl MyApp {
         }
     }
 
+    /// The meter's beeper is one switch for continuity and diode. Diode must
+    /// never beep, so the app turns it off while the meter is in diode and
+    /// back on (if the Beeper box is ticked) when it leaves. `meter_beep` is
+    /// what the meter just reported.
+    fn beeper_policy(&mut self, meter_beep: Option<bool>) {
+        if self.metermode == MeterMode::Diod {
+            self.diode_muted = true;
+            if meter_beep == Some(true) {
+                self.queue_scpi("SYST:BEEP:STATe OFF\n", false);
+            }
+            return;
+        }
+        if self.diode_muted {
+            // left diode: restore the user's choice, then trust the meter again
+            if !self.beeper_enabled || meter_beep == Some(true) {
+                self.diode_muted = false;
+            } else if meter_beep == Some(false) {
+                self.queue_scpi("SYST:BEEP:STATe ON\n", false);
+            }
+            return;
+        }
+        if let Some(on) = meter_beep {
+            self.beeper_enabled = on;
+        }
+    }
+
     fn request_ui_refresh(&mut self) {
         self.refresh_requested.store(true, Ordering::SeqCst);
     }
@@ -937,9 +967,7 @@ impl MyApp {
         {
             self.curr_rate = idx;
         }
-        if let Some(on) = status.beep {
-            self.beeper_enabled = on;
-        }
+        self.beeper_policy(status.beep);
         if let Some(raw) = status.range.as_deref().filter(|r| !r.trim().is_empty()) {
             self.live_range = Some((self.metermode, raw.to_owned()));
         }
@@ -1187,8 +1215,10 @@ impl MyApp {
             self.queue_scpi(cmd, true);
         }
         if mode.with_beeper_threshold() {
+            // diode never beeps (see beeper_policy)
+            self.diode_muted = mode == MeterMode::Diod;
             self.queue_scpi(
-                if self.beeper_enabled {
+                if self.beeper_enabled && mode != MeterMode::Diod {
                     "SYST:BEEP:STATe ON\n"
                 } else {
                     "SYST:BEEP:STATe OFF\n"
@@ -1548,6 +1578,25 @@ mod usb_follow_tests {
 
     fn app() -> MyApp {
         MyApp::default()
+    }
+
+    #[test]
+    fn diode_never_beeps_and_continuity_gets_it_back() {
+        let mut a = app();
+        a.beeper_enabled = true;
+        a.metermode = MeterMode::Diod;
+        a.beeper_policy(Some(true)); // meter says beeper on while in diode
+        assert!(a.diode_muted);
+        assert!(a.beeper_enabled, "the user's choice is kept");
+        a.beeper_policy(Some(false)); // meter now off: nothing to copy
+        assert!(a.beeper_enabled);
+        a.metermode = MeterMode::Cont;
+        a.beeper_policy(Some(false)); // still off: app asks for ON, keeps choice
+        assert!(a.diode_muted && a.beeper_enabled);
+        a.beeper_policy(Some(true)); // back on
+        assert!(!a.diode_muted && a.beeper_enabled);
+        a.beeper_policy(Some(false)); // user switched it off on the meter
+        assert!(!a.beeper_enabled);
     }
 
     #[test]

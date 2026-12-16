@@ -13,6 +13,9 @@ use super::job::{self, JobInfo};
 use crate::multimeter::{GenScpi, MeterMode};
 
 pub const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
+/// Smallest DC voltage Auto-Mark saves by itself (see dib_auto_mark_tick).
+const VDC_AUTO_MIN: f64 = 0.5;
+
 pub const BLUE_BTN: Color32 = crate::brand::ACCENT;
 pub const DIM: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
 pub const RED: Color32 = Color32::from_rgb(0xff, 0x6b, 0x6b);
@@ -749,6 +752,11 @@ impl super::MyApp {
     /// Auto-Mark: once the reading holds steady for about a second, save it as a
     /// Mark (with the "saved" sound). The next point is only taken after the probes
     /// are lifted (OL / ~0 V) or the reading changes by more than ~5 %.
+    ///
+    /// DC volts: probes in the air are not 0 V. In auto range the meter drops
+    /// to its mV range, whose very high input resistance picks up stray
+    /// voltage (tens to a few hundred mV, slowly drifting). Auto ignores
+    /// anything under VDC_AUTO_MIN; the Mark button still saves it.
     pub(super) fn dib_auto_mark_tick(&mut self, now: f64) {
         // smallest steadiness band per mode, so a flickering last digit still counts
         let floor = match self.metermode {
@@ -773,7 +781,7 @@ impl super::MyApp {
         let v = self.curr_meas;
         let open = !v.is_finite()
             || v.abs() >= crate::helpers::METER_OVERLOAD_VALUE
-            || (self.metermode == MeterMode::Vdc && v.abs() < 0.02);
+            || (self.metermode == MeterMode::Vdc && v.abs() < VDC_AUTO_MIN);
         if open {
             // nothing on the probes: ready for the next point
             self.dib.am_window.clear();
@@ -1275,7 +1283,24 @@ impl super::MyApp {
                 self.queue_scpi(cmd, true);
             }
         }
-        let beep_mode = matches!(self.metermode, MeterMode::Cont | MeterMode::Diod);
+        // diode never beeps, so the Beeper box is for continuity only
+        let beep_mode = self.metermode == MeterMode::Cont;
+        if self.metermode == MeterMode::Diod && self.rangecmd.is_none() {
+            let mut auto_scale = self.auto_scale_units(&self.metermode);
+            let mut s_changed = false;
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                s_changed = ui
+                    .checkbox(
+                        &mut auto_scale,
+                        crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                    )
+                    .changed();
+            });
+            if s_changed {
+                self.set_auto_scale_units(self.metermode, auto_scale);
+            }
+            return;
+        }
         if beep_mode && self.rangecmd.is_none() {
             // one row: Beeper left, Auto-scale right
             let mut beeper = self.beeper_enabled;
