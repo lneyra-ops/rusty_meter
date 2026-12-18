@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=448">
+<title>RailMeter stream panel</title>
+<style>
+@font-face{font-family:"M";font-weight:600;src:url("/f/m6.woff2") format("woff2")}
+@font-face{font-family:"M";font-weight:800;src:url("/f/m8.woff2") format("woff2")}
+@font-face{font-family:"J";font-weight:700;src:url("/f/j7.woff2") format("woff2")}
+html,body{margin:0;background:transparent;overflow:hidden}
+#p{width:448px;height:252px;box-sizing:border-box;padding:18px 20px;background:#14151a;color:#fff;
+font-family:"M",system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between;
+border-top:3px solid #e0261c}
+.row{display:flex;justify-content:space-between;align-items:center}
+.t{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:800;letter-spacing:.28em}
+.dot{width:10px;height:10px;border-radius:50%;background:#e0261c}
+.off .dot{background:#6b6e77}
+#mode{font-size:13px;font-weight:800;letter-spacing:.2em;padding:5px 12px;border:1.5px solid rgba(255,255,255,.55);
+border-radius:4px;text-transform:uppercase;min-width:1em;text-align:center}
+.big{display:flex;justify-content:flex-end;align-items:baseline;gap:10px;white-space:nowrap}
+#val{font-family:"J",ui-monospace,monospace;font-size:68px;font-weight:700;line-height:1;letter-spacing:-.02em}
+#val.s{font-size:58px}
+#val.xs{font-size:48px}
+#unit{font-size:22px;font-weight:800;letter-spacing:.12em;color:#a3a6af}
+.last{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid rgba(255,255,255,.14)}
+.lab{font-size:11px;font-weight:600;letter-spacing:.28em;color:#a3a6af}
+.g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;min-height:22px}
+.m{font-family:"J",ui-monospace,monospace;font-size:18px;font-weight:700;white-space:nowrap;overflow:hidden}
+.m span{font-family:"M",system-ui,sans-serif;font-size:12px;font-weight:800;letter-spacing:.08em;color:#a3a6af}
+</style>
+</head>
+<body>
+<div id="p" class="off">
+<div class="row">
+<div class="t"><div class="dot"></div><div id="title">MULTIMETER</div></div>
+<div id="mode">&nbsp;</div>
+</div>
+<div class="big"><div id="val">- - - -</div><div id="unit"></div></div>
+<div class="last">
+<div class="lab" id="lab">LAST MEASUREMENTS</div>
+<div class="g" id="g"></div>
+</div>
+</div>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var p=$("p"),val=$("val"),unit=$("unit"),mode=$("mode"),g=$("g"),sig="";
+function show(d){
+  var live=d&&d.connected&&d.value;
+  p.className=live?"":"off";
+  var v=live?d.value:"- - - -";
+  val.textContent=v;
+  val.className=v.length>9?"xs":(v.length>7?"s":"");
+  unit.textContent=live?(d.unit||""):"";
+  mode.textContent=(d&&d.mode)||"\u00a0";
+  if(d&&d.title)$("title").textContent=d.title;
+  if(d&&d.label)$("lab").textContent=d.label;
+  var last=(d&&d.last)||[],s=JSON.stringify(last);
+  if(s!==sig){
+    sig=s;
+    while(g.firstChild)g.removeChild(g.firstChild);
+    for(var i=0;i<last.length&&i<3;i++){
+      var c=document.createElement("div");c.className="m";
+      c.appendChild(document.createTextNode(String(last[i][0])+" "));
+      var u=document.createElement("span");u.textContent=String(last[i][1]);
+      c.appendChild(u);g.appendChild(c);
+    }
+  }
+}
+var busy=false,fails=0;
+function tick(){
+  if(busy)return;busy=true;
+  fetch("/data",{cache:"no-store"}).then(function(r){return r.json()}).then(function(d){fails=0;show(d)})
+  .catch(function(){if(++fails>5)show(null)}).then(function(){busy=false});
+}
+tick();setInterval(tick,150);
+})();
+</script>
+</body>
+</html>

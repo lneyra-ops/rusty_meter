@@ -1,0 +1,406 @@
+//! Stream panel: a small read-only web page that OBS shows as a browser
+//! source (448 x 252, the size of one camera tile). It only ever answers
+//! GET requests with the page, its fonts and the current reading; nothing
+//! on it can change the meter or the app.
+
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+
+pub const DEFAULT_PORT: u16 = 8765;
+
+const PAGE: &str = include_str!("../../assets/stream/panel.html");
+const FONT_M6: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-600-normal.woff2");
+const FONT_M8: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-800-normal.woff2");
+const FONT_J7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-latin-700-normal.woff2");
+
+/// What the page shows right now.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Snap {
+    pub connected: bool,
+    pub mode: String,
+    /// Empty = no reading (the page shows dashes).
+    pub value: String,
+    pub unit: String,
+    /// Newest first, at most three: (value, unit).
+    pub last: Vec<(String, String)>,
+    pub title: String,
+    pub label: String,
+}
+
+/// A running panel server. Dropping it stops the server.
+pub struct Server {
+    pub port: u16,
+    pub lan: bool,
+    _stop: oneshot::Sender<()>,
+}
+
+/// One HTTP answer: status line, content type, cache rule, body.
+struct Reply {
+    status: &'static str,
+    ctype: &'static str,
+    cache: &'static str,
+    body: Vec<u8>,
+}
+
+fn reply(status: &'static str, ctype: &'static str, cache: &'static str, body: Vec<u8>) -> Reply {
+    Reply {
+        status,
+        ctype,
+        cache,
+        body,
+    }
+}
+
+/// Answer for one request line ("GET /data HTTP/1.1"). Read-only by design:
+/// anything but GET on a known path is refused.
+fn respond(request_line: &str, snap: &Snap) -> Reply {
+    let mut parts = request_line.split_ascii_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if method != "GET" {
+        return reply(
+            "405 Method Not Allowed",
+            "text/plain",
+            "no-store",
+            b"read only".to_vec(),
+        );
+    }
+    let path = target.split(['?', '#']).next().unwrap_or("");
+    const FONT: &str = "public, max-age=86400";
+    match path {
+        "/" | "/index.html" => reply(
+            "200 OK",
+            "text/html; charset=utf-8",
+            "no-store",
+            PAGE.as_bytes().to_vec(),
+        ),
+        "/data" => reply(
+            "200 OK",
+            "application/json",
+            "no-store",
+            serde_json::to_vec(snap).unwrap_or_else(|_| b"{}".to_vec()),
+        ),
+        "/favicon.ico" => reply("204 No Content", "image/x-icon", FONT, Vec::new()),
+        "/f/m6.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M6.to_vec()),
+        "/f/m8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M8.to_vec()),
+        "/f/j7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_J7.to_vec()),
+        _ => reply(
+            "404 Not Found",
+            "text/plain",
+            "no-store",
+            b"not found".to_vec(),
+        ),
+    }
+}
+
+async fn handle(mut sock: TcpStream, snap: &Arc<RwLock<Snap>>) -> std::io::Result<()> {
+    // Only the request line matters; stop at the end of the headers or 4 KB.
+    let mut buf = Vec::with_capacity(512);
+    let mut chunk = [0u8; 512];
+    while buf.len() < 4096 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = sock.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let line = text.lines().next().unwrap_or("");
+    let r = {
+        let s = snap.read().map(|s| s.clone()).unwrap_or_default();
+        respond(line, &s)
+    };
+    let head = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: default-src 'self'; style-src 'unsafe-inline'; \
+         script-src 'unsafe-inline'; frame-ancestors 'none'\r\n\
+         Connection: close\r\n\r\n",
+        r.status,
+        r.ctype,
+        r.body.len(),
+        r.cache
+    );
+    sock.write_all(head.as_bytes()).await?;
+    sock.write_all(&r.body).await?;
+    sock.shutdown().await
+}
+
+/// Start serving. `lan` = also answer other computers on the network;
+/// otherwise this PC only.
+pub fn start(port: u16, lan: bool, snap: Arc<RwLock<Snap>>) -> Result<Server, String> {
+    let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
+    let std_listener = std::net::TcpListener::bind((std::net::Ipv4Addr::from(ip), port))
+        .map_err(|e| e.to_string())?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| e.to_string())?;
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let Ok(listener) = TcpListener::from_std(std_listener) else {
+            return;
+        };
+        // a browser source needs one or two connections at a time
+        let slots = Arc::new(tokio::sync::Semaphore::new(32));
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => match accepted {
+                    Ok((sock, _)) => {
+                        let Ok(permit) = slots.clone().try_acquire_owned() else {
+                            continue; // too many at once: drop this one
+                        };
+                        let snap = snap.clone();
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                handle(sock, &snap),
+                            )
+                            .await;
+                            drop(permit);
+                        });
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                },
+            }
+        }
+    });
+    Ok(Server {
+        port,
+        lan,
+        _stop: stop_tx,
+    })
+}
+
+/// This PC's address on the network (no packet is sent to find it).
+pub fn lan_ip() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
+/// "3.3012 VDC" -> ("3.3012", "VDC"); "OL" -> ("OL", "").
+pub fn split_value(text: &str) -> (String, String) {
+    match text.trim().rsplit_once(' ') {
+        Some((v, u)) if !v.trim().is_empty() => (v.trim().to_owned(), u.to_owned()),
+        _ => (text.trim().to_owned(), String::new()),
+    }
+}
+
+impl super::MyApp {
+    /// The address to paste into OBS.
+    pub(super) fn stream_address(&self) -> String {
+        let host = if self.stream_lan {
+            lan_ip()
+                .map(|ip| ip.to_string())
+                .unwrap_or_else(|| "127.0.0.1".to_owned())
+        } else {
+            "127.0.0.1".to_owned()
+        };
+        format!("http://{host}:{}/", self.stream_port)
+    }
+
+    /// Keep the server matching the settings and publish the current reading.
+    /// Called every frame, also while the window is minimized.
+    pub(super) fn stream_tick(&mut self) {
+        let want = self
+            .stream_on
+            .then_some((self.stream_port, self.stream_lan));
+        let have = self.stream_server.as_ref().map(|s| (s.port, s.lan));
+        if want != have {
+            self.stream_server = None; // stops the old one first (frees the port)
+            if let Some((port, lan)) = want {
+                // don't retry a failed bind every frame; a changed setting retries
+                if self.stream_error.as_ref().map(|e| (e.0, e.1)) != Some((port, lan)) {
+                    match start(port, lan, self.stream_snap.clone()) {
+                        Ok(s) => {
+                            self.stream_server = Some(s);
+                            self.stream_error = None;
+                        }
+                        Err(e) => self.stream_error = Some((port, lan, e)),
+                    }
+                }
+            } else {
+                self.stream_error = None;
+            }
+        }
+        if self.stream_server.is_none() {
+            return;
+        }
+        let snap = self.stream_snap_now();
+        if let Ok(mut cur) = self.stream_snap.write()
+            && *cur != snap
+        {
+            *cur = snap;
+        }
+    }
+
+    fn stream_snap_now(&mut self) -> Snap {
+        let connected = self.connection_state == super::ConnectionState::Connected;
+        let live = connected && self.curr_meas.is_finite() && !self.scpi_is_psu;
+        let (value, unit) = if live {
+            self.dib_lcd_text()
+        } else {
+            (String::new(), String::new())
+        };
+        // last measurements: marks made since the app started, newest first
+        let key = (self.dib.marks_gen, self.dib.marks.len());
+        if self.stream_last_key != Some(key) {
+            self.stream_last_key = Some(key);
+            let since = self.stream_since;
+            let mut recent: Vec<&super::history::Mark> = self
+                .dib
+                .marks
+                .iter()
+                .filter(|m| m.ts.is_some_and(|t| t >= since))
+                .collect();
+            recent.sort_by_key(|m| std::cmp::Reverse(m.ts));
+            self.stream_last = recent
+                .into_iter()
+                .take(3)
+                .map(|m| split_value(&m.display()))
+                .collect();
+        }
+        Snap {
+            connected,
+            mode: crate::brand::word(&self.dib_mode_label()).to_owned(),
+            value,
+            unit,
+            last: self.stream_last.clone(),
+            title: crate::brand::tr("MULTIMETER", "MULTÍMETRO").to_owned(),
+            label: crate::brand::tr("LAST MEASUREMENTS", "ÚLTIMAS MEDICIONES").to_owned(),
+        }
+    }
+
+    /// Settings block for the stream panel.
+    pub(super) fn stream_settings_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::brand::tr;
+        ui.checkbox(
+            &mut self.stream_on,
+            tr(
+                "Show the meter on a web page for OBS",
+                "Mostrar el medidor en una página web para OBS",
+            ),
+        );
+        if !self.stream_on {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.radio_value(
+                &mut self.stream_lan,
+                false,
+                tr("This PC only", "Solo esta PC"),
+            );
+            ui.radio_value(&mut self.stream_lan, true, tr("My network", "Mi red"));
+        });
+        if self.stream_lan {
+            ui.label(tr(
+                "Any device on your network can view the readings. View only: \
+                 the page cannot change the meter.",
+                "Cualquier equipo de tu red puede ver las lecturas. Solo lectura: \
+                 la página no puede cambiar el medidor.",
+            ));
+        }
+        ui.horizontal(|ui| {
+            ui.label(tr("Port:", "Puerto:"));
+            ui.add(
+                egui::DragValue::new(&mut self.stream_port)
+                    .range(1024..=65535)
+                    .update_while_editing(false),
+            );
+        });
+        if let Some((_, _, err)) = &self.stream_error {
+            ui.colored_label(
+                egui::Color32::from_rgb(255, 120, 110),
+                crate::trf!(
+                    "⚠ Could not start the panel: {}",
+                    "⚠ No se pudo iniciar el panel: {}",
+                    err
+                ),
+            );
+            return;
+        }
+        let addr = self.stream_address();
+        ui.horizontal(|ui| {
+            ui.label(tr("Address for OBS:", "Dirección para OBS:"));
+            ui.monospace(&addr);
+            if ui.button(tr("Copy", "Copiar")).clicked() {
+                ui.ctx().copy_text(addr.clone());
+            }
+        });
+        ui.label(tr(
+            "In OBS: add a Browser source, paste the address, Width 448, Height 252.",
+            "En OBS: agrega una fuente Navegador, pega la dirección, Ancho 448, Alto 252.",
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(line: &str, snap: &Snap) -> (String, String) {
+        let r = respond(line, snap);
+        (
+            r.status.to_owned(),
+            String::from_utf8_lossy(&r.body).into_owned(),
+        )
+    }
+
+    #[test]
+    fn page_data_and_fonts_are_served() {
+        let snap = Snap {
+            connected: true,
+            mode: "VDC".into(),
+            value: "03.3012".into(),
+            unit: "VDC".into(),
+            last: vec![("3.8012".into(), "VDC".into())],
+            ..Default::default()
+        };
+        let (st, page) = body("GET / HTTP/1.1", &snap);
+        assert_eq!(st, "200 OK");
+        assert!(page.contains("LAST MEASUREMENTS"));
+        let (st, data) = body("GET /data?x=1 HTTP/1.1", &snap);
+        assert_eq!(st, "200 OK");
+        let v: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(v["value"], "03.3012");
+        assert_eq!(v["last"][0][1], "VDC");
+        assert_eq!(
+            respond("GET /f/j7.woff2 HTTP/1.1", &snap).ctype,
+            "font/woff2"
+        );
+    }
+
+    #[test]
+    fn the_panel_is_read_only() {
+        let snap = Snap::default();
+        for line in [
+            "POST /data HTTP/1.1",
+            "PUT / HTTP/1.1",
+            "DELETE /data HTTP/1.1",
+        ] {
+            assert_eq!(body(line, &snap).0, "405 Method Not Allowed", "{line}");
+        }
+        for line in ["GET /../app.ron HTTP/1.1", "GET /agent.token HTTP/1.1", ""] {
+            assert_ne!(body(line, &snap).0, "200 OK", "{line}");
+        }
+    }
+
+    #[test]
+    fn the_page_never_loads_anything_from_outside() {
+        assert!(!PAGE.contains("http://") && !PAGE.contains("https://"));
+        // values go in as text, never as markup
+        assert!(!PAGE.contains("innerHTML"));
+    }
+
+    #[test]
+    fn marks_split_into_value_and_unit() {
+        assert_eq!(split_value("03.3012 VDC"), ("03.3012".into(), "VDC".into()));
+        assert_eq!(split_value("512 mV"), ("512".into(), "mV".into()));
+        assert_eq!(split_value("OL"), ("OL".into(), String::new()));
+    }
+}

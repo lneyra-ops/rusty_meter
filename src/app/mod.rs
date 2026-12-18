@@ -44,6 +44,7 @@ mod report;
 mod serial;
 mod settings;
 pub mod store;
+mod stream;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod victor_86bcd_capture_ui;
@@ -464,6 +465,28 @@ pub struct MyApp {
     agent_control: bool,
     #[serde(default = "default_agent_port")]
     agent_port: u16,
+    /// Stream panel for OBS (a read-only web page). Off until enabled.
+    #[serde(default)]
+    stream_on: bool,
+    /// Also answer other computers on the network (else this PC only).
+    #[serde(default)]
+    stream_lan: bool,
+    #[serde(default = "default_stream_port")]
+    stream_port: u16,
+    #[serde(skip)]
+    stream_server: Option<stream::Server>,
+    /// (port, network, reason) of a start that failed, so it isn't retried every frame.
+    #[serde(skip)]
+    stream_error: Option<(u16, bool, String)>,
+    #[serde(skip)]
+    stream_snap: Arc<std::sync::RwLock<stream::Snap>>,
+    /// Marks from before this moment are not "last measurements" on stream.
+    #[serde(skip, default = "now_local")]
+    stream_since: chrono::NaiveDateTime,
+    #[serde(skip)]
+    stream_last_key: Option<(u64, usize)>,
+    #[serde(skip)]
+    stream_last: Vec<(String, String)>,
     /// Settings profile this window saves into. Empty while choosing one.
     #[cfg(not(target_arch = "wasm32"))]
     #[serde(default = "default_profile_name")]
@@ -525,6 +548,14 @@ fn default_graph_line_tertiary() -> Color32 {
 
 fn default_agent_port() -> u16 {
     crate::agent_proto::DEFAULT_PORT
+}
+
+fn default_stream_port() -> u16 {
+    stream::DEFAULT_PORT
+}
+
+fn now_local() -> chrono::NaiveDateTime {
+    chrono::Local::now().naive_local()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -702,6 +733,15 @@ impl Default for MyApp {
             agent_listen: false,
             agent_control: false,
             agent_port: default_agent_port(),
+            stream_on: false,
+            stream_lan: false,
+            stream_port: default_stream_port(),
+            stream_server: None,
+            stream_error: None,
+            stream_snap: Arc::default(),
+            stream_since: now_local(),
+            stream_last_key: None,
+            stream_last: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             profile_name: default_profile_name(),
             #[cfg(not(target_arch = "wasm32"))]

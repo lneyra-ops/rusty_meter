@@ -1025,11 +1025,12 @@ impl super::MyApp {
     }
 
     /// The big reading display.
-    fn dib_lcd(&mut self, ui: &mut egui::Ui, height: f32) {
+    /// The reading and unit exactly as the big display shows them (also
+    /// what the stream panel shows).
+    pub(super) fn dib_lcd_text(&self) -> (String, String) {
         let (val, unit) = self.lcd_text();
-        let label = self.dib_mode_label();
-        let diode = label == "Diode";
-        let (val, unit) = if diode
+        let diode = self.dib_mode_label() == "Diode";
+        if diode
             && self.curr_meas.is_finite()
             && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
         {
@@ -1038,7 +1039,13 @@ impl super::MyApp {
             ("- - - -".to_owned(), String::new())
         } else {
             (val.replace(' ', ""), unit)
-        };
+        }
+    }
+
+    fn dib_lcd(&mut self, ui: &mut egui::Ui, height: f32) {
+        let (val, unit) = self.dib_lcd_text();
+        let label = self.dib_mode_label();
+        let diode = label == "Diode";
         let badge = match label.as_str() {
             "Cont" if self.curr_meas.is_finite() => {
                 if self.curr_meas <= self.cont_threshold as f64 {
@@ -3423,6 +3430,11 @@ impl super::MyApp {
                             }
                         });
                     });
+                    // RailMeter only for now (not in RSR Medidor)
+                    if !crate::brand::SPANISH {
+                        sec(ui, "Stream panel (OBS)");
+                        self.stream_settings_ui(ui);
+                    }
                     sec(ui, crate::brand::tr("Advanced", "Avanzado"));
                     #[cfg(not(target_arch = "wasm32"))]
                     {

@@ -1103,6 +1103,7 @@ impl super::MyApp {
         }
         self.flush_cmd_backlog();
         self.job_record_tick(now);
+        self.stream_tick();
         if ctx.input(|i| i.viewport().close_requested()) {
             self.app_close_requested(ctx);
         }
@@ -1227,6 +1228,8 @@ impl super::MyApp {
             self.drain_serial(now);
         }
         self.flush_cmd_backlog();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.stream_tick();
 
         // The meter task ended by itself: cable pulled, meter off or not answering.
         if self.meter_lost {
