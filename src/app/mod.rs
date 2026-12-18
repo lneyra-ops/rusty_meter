@@ -153,19 +153,13 @@ pub struct Record {
     pub status: Vec<RecordStatus>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)] // a field added in an update must not reset every setting
 struct ModeDisplaySettings {
-    /// Prefer mV / kΩ / µF etc. from magnitude (default on, same as SCPI).
+    /// Show mV / kΩ / µF etc. by magnitude. Off by default: plain V and Ω.
+    /// (New saved name, so the old default "on" is not carried over.)
+    #[serde(rename = "scale_units")]
     pub auto_scale_units: bool,
-}
-
-impl Default for ModeDisplaySettings {
-    fn default() -> Self {
-        Self {
-            auto_scale_units: true,
-        }
-    }
 }
 
 /// We derive Deserialize/Serialize so we can persist app state on shutdown.
@@ -1475,7 +1469,7 @@ impl MyApp {
     pub fn auto_scale_units(&self, mode: &MeterMode) -> bool {
         self.mode_display_settings
             .get(mode)
-            .is_none_or(|s| s.auto_scale_units) // default = enabled
+            .is_some_and(|s| s.auto_scale_units) // default = plain units
     }
 
     pub fn set_auto_scale_units(&mut self, mode: MeterMode, enabled: bool) {
