@@ -28,6 +28,8 @@ border-radius:4px;text-transform:uppercase;min-width:1em;text-align:center}
 .g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;min-height:22px}
 .m{font-family:"J",ui-monospace,monospace;font-size:18px;font-weight:700;white-space:nowrap;overflow:hidden}
 .m span{font-family:"M",system-ui,sans-serif;font-size:12px;font-weight:800;letter-spacing:.08em;color:#a3a6af}
+.m.sm{font-size:15px}
+.m.sm span{font-size:11px;letter-spacing:.04em}
 </style>
 </head>
 <body>
@@ -61,7 +63,7 @@ function show(d){
     sig=s;
     while(g.firstChild)g.removeChild(g.firstChild);
     for(var i=0;i<last.length&&i<3;i++){
-      var c=document.createElement("div");c.className="m";
+      var c=document.createElement("div");c.className=(String(last[i][0]).length+String(last[i][1]).length>=11)?"m sm":"m";
       c.appendChild(document.createTextNode(String(last[i][0])+" "));
       var u=document.createElement("span");u.textContent=String(last[i][1]);
       c.appendChild(u);g.appendChild(c);

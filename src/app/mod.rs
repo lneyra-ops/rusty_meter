@@ -475,9 +475,12 @@ pub struct MyApp {
     stream_port: u16,
     #[serde(skip)]
     stream_server: Option<stream::Server>,
-    /// (port, network, reason) of a start that failed, so it isn't retried every frame.
+    /// (port, network, reason) of a start that failed (shown in Settings).
     #[serde(skip)]
     stream_error: Option<(u16, bool, String)>,
+    /// When the panel server was last stopped or failed to start.
+    #[serde(skip)]
+    stream_retry: Option<std::time::Instant>,
     #[serde(skip)]
     stream_snap: Arc<std::sync::RwLock<stream::Snap>>,
     /// Marks from before this moment are not "last measurements" on stream.
@@ -738,6 +741,7 @@ impl Default for MyApp {
             stream_port: default_stream_port(),
             stream_server: None,
             stream_error: None,
+            stream_retry: None,
             stream_snap: Arc::default(),
             stream_since: now_local(),
             stream_last_key: None,

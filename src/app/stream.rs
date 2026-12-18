@@ -212,20 +212,42 @@ impl super::MyApp {
             .then_some((self.stream_port, self.stream_lan));
         let have = self.stream_server.as_ref().map(|s| (s.port, s.lan));
         if want != have {
-            self.stream_server = None; // stops the old one first (frees the port)
-            if let Some((port, lan)) = want {
-                // don't retry a failed bind every frame; a changed setting retries
-                if self.stream_error.as_ref().map(|e| (e.0, e.1)) != Some((port, lan)) {
-                    match start(port, lan, self.stream_snap.clone()) {
-                        Ok(s) => {
-                            self.stream_server = Some(s);
-                            self.stream_error = None;
+            if have.is_some() {
+                // Stop the old one first and give it a moment to let go of the
+                // port: starting right away on the same port would fail.
+                self.stream_server = None;
+                self.stream_error = None;
+                self.stream_retry = Some(std::time::Instant::now());
+            }
+            match want {
+                None => {
+                    self.stream_error = None;
+                    self.stream_retry = None;
+                }
+                Some((port, lan)) => {
+                    // a failed start (port in use) is tried again every second
+                    let pause = if self.stream_error.is_some() {
+                        1000
+                    } else {
+                        300
+                    };
+                    let waiting = self
+                        .stream_retry
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(pause));
+                    if !waiting {
+                        match start(port, lan, self.stream_snap.clone()) {
+                            Ok(s) => {
+                                self.stream_server = Some(s);
+                                self.stream_error = None;
+                                self.stream_retry = None;
+                            }
+                            Err(e) => {
+                                self.stream_error = Some((port, lan, e));
+                                self.stream_retry = Some(std::time::Instant::now());
+                            }
                         }
-                        Err(e) => self.stream_error = Some((port, lan, e)),
                     }
                 }
-            } else {
-                self.stream_error = None;
             }
         }
         if self.stream_server.is_none() {
