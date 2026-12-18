@@ -1378,7 +1378,7 @@ mod tests {
         .unwrap();
         rec.close();
         let p2 = path.clone();
-        rec.rewrite_background(&[path.clone()], move || {
+        rec.rewrite_background(std::slice::from_ref(&path), move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
             let mut rows = super::super::store::read_file(&p2);
             rows[0].line = "B".into();

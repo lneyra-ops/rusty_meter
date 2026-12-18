@@ -408,6 +408,8 @@ impl super::MyApp {
         let poll_ready = self.poll_ready.clone();
         let refresh_requested = self.refresh_requested.clone();
         let rst_on_disconnect = self.rst_on_disconnect;
+        let restore_beep = self.restore_beep.clone();
+        restore_beep.store(false, std::sync::atomic::Ordering::SeqCst);
         let curr_mode = self.metermode;
 
         tokio::spawn(async move {
@@ -444,6 +446,9 @@ impl super::MyApp {
                         session.status = None;
                         session.next_status = None;
                         session.retry_idn = false;
+                        if restore_beep.load(std::sync::atomic::Ordering::SeqCst) {
+                            command_queue.push_back("SYST:BEEP:STATe ON\n".to_string());
+                        }
                         command_queue.push_back("SYST:LOC\n".to_string());
                         if rst_on_disconnect {
                             command_queue.push_back("*RST\n".to_string());

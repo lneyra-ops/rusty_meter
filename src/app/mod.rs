@@ -347,6 +347,10 @@ pub struct MyApp {
     #[serde(skip)]
     shutdown_tx: Option<oneshot::Sender<()>>, // Signal to shutdown serial task
     #[serde(skip)]
+    /// Set on disconnect when diode had muted a beeper that was on: the
+    /// serial task turns it back on before letting the meter go.
+    restore_beep: Arc<std::sync::atomic::AtomicBool>,
+    #[serde(skip)]
     mode_rx: Option<mpsc::Receiver<(MeterMode, String)>>, // Channel for mode + unit updates
     #[serde(skip)]
     status_rx: Option<mpsc::Receiver<MeterStatus>>,
@@ -621,7 +625,8 @@ impl Default for MyApp {
             serial_rx: None,
             serial_tx: None,
             shutdown_tx: None, // Initially no shutdown signal
-            mode_rx: None,     // Initially no mode update channel
+            restore_beep: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            mode_rx: None, // Initially no mode update channel
             status_rx: None,
             psu_rx: None,
             scpi_is_psu: false,
@@ -1429,6 +1434,11 @@ impl MyApp {
     fn disconnect(&mut self) {
         self.cmd_backlog.clear();
         self.live_range = None;
+        // diode muted the meter's beeper: give it back before leaving, or
+        // continuity stays silent after a disconnect in diode
+        self.restore_beep
+            .store(self.diode_muted && self.beeper_enabled, Ordering::SeqCst);
+        self.diode_muted = false;
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(()); // Signal the serial task to shut down
         }
@@ -1614,6 +1624,25 @@ mod usb_follow_tests {
         assert!(!a.diode_muted && a.beeper_enabled);
         a.beeper_policy(Some(false)); // user switched it off on the meter
         assert!(!a.beeper_enabled);
+    }
+
+    #[test]
+    fn disconnect_in_diode_gives_the_beeper_back() {
+        let mut a = app();
+        a.metermode = MeterMode::Diod;
+        a.beeper_policy(Some(true)); // beeper was on, diode mutes it
+        a.disconnect();
+        assert!(
+            a.restore_beep.load(Ordering::SeqCst),
+            "ON is sent on the way out"
+        );
+        assert!(!a.diode_muted);
+        // beeper was off before diode: nothing to give back
+        let mut b = app();
+        b.metermode = MeterMode::Diod;
+        b.beeper_policy(Some(false));
+        b.disconnect();
+        assert!(!b.restore_beep.load(Ordering::SeqCst));
     }
 
     #[test]
