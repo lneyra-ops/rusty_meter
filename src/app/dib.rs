@@ -1257,11 +1257,14 @@ impl super::MyApp {
                         scale_changed = ui
                             .checkbox(
                                 &mut auto_scale,
-                                crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                                crate::brand::tr(
+                                    "Units like the meter",
+                                    "Unidades como el medidor",
+                                ),
                             )
                             .on_hover_text(crate::brand::tr(
-                                "Show mV / kΩ instead of V / Ω when it reads better",
-                                "Mostrar mV / kΩ en vez de V / Ω cuando se lee mejor",
+                                "Same units and digits as the meter's screen. Off = always V and Ω",
+                                "Mismas unidades y dígitos que la pantalla del medidor. Apagado = siempre V y Ω",
                             ))
                             .changed();
                     }
@@ -1297,7 +1300,7 @@ impl super::MyApp {
                 s_changed = ui
                     .checkbox(
                         &mut auto_scale,
-                        crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                        crate::brand::tr("Units like the meter", "Unidades como el medidor"),
                     )
                     .changed();
             });
@@ -1319,11 +1322,11 @@ impl super::MyApp {
                     s_changed = ui
                         .checkbox(
                             &mut auto_scale,
-                            crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                            crate::brand::tr("Units like the meter", "Unidades como el medidor"),
                         )
                         .on_hover_text(crate::brand::tr(
-                            "Show mV / kΩ instead of V / Ω when it reads better",
-                            "Mostrar mV / kΩ en vez de V / Ω cuando se lee mejor",
+                            "Same units and digits as the meter's screen. Off = always V and Ω",
+                            "Mismas unidades y dígitos que la pantalla del medidor. Apagado = siempre V y Ω",
                         ))
                         .changed();
                 });
@@ -1369,11 +1372,11 @@ impl super::MyApp {
             if ui
                 .checkbox(
                     &mut auto_scale,
-                    crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                    crate::brand::tr("Units like the meter", "Unidades como el medidor"),
                 )
                 .on_hover_text(crate::brand::tr(
-                    "Show mV / kΩ instead of V / Ω when it reads better",
-                    "Mostrar mV / kΩ en vez de V / Ω cuando se lee mejor",
+                    "Same units and digits as the meter's screen. Off = always V and Ω",
+                    "Mismas unidades y dígitos que la pantalla del medidor. Apagado = siempre V y Ω",
                 ))
                 .changed()
             {

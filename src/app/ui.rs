@@ -562,7 +562,7 @@ impl super::MyApp {
             if ui
                 .checkbox(
                     &mut auto_scale,
-                    crate::brand::tr("Auto-scale units", "Unidades automáticas"),
+                    crate::brand::tr("Units like the meter", "Unidades como el medidor"),
                 )
                 .on_hover_text(crate::brand::tr(
                     "Auto scale values and show prefixed units like mV/mΩ/kΩ",
