@@ -39,6 +39,10 @@ jobs:
         if: hashFiles('RSR_HOLD') == ''
         shell: bash
         run: cargo build --release --locked --features edgar
+      - name: Test RSR Medidor
+        if: hashFiles('RSR_HOLD') == ''
+        shell: bash
+        run: cargo test --lib --locked --features edgar
       - name: Package RSR Medidor
         if: hashFiles('RSR_HOLD') == ''
         shell: bash

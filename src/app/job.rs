@@ -1160,6 +1160,17 @@ mod tests {
         assert!(rec.rows.is_empty());
     }
 
+    #[cfg(feature = "edgar")]
+    #[test]
+    fn rsr_work_orders_use_their_own_prefix() {
+        assert_eq!(fix_wo("7307"), "RSR-OT-007307");
+        assert_eq!(fix_wo(" rsr-ot-7307 "), "RSR-OT-007307");
+        assert!(wo_ok("RSR-OT-007307"));
+        assert!(!wo_ok("RSR-OT-7307"));
+        assert!(wo_ok("MISC-261128-02"));
+    }
+
+    #[cfg(not(feature = "edgar"))]
     #[test]
     fn fixes_work_orders() {
         assert_eq!(fix_wo("7307"), "BMP-WO-007307");
@@ -1174,6 +1185,7 @@ mod tests {
         assert_eq!(fix_wo_with("55", "RL-", 4), "RL-0055");
     }
 
+    #[cfg(not(feature = "edgar"))]
     #[test]
     fn checks_work_orders() {
         assert!(wo_ok(""));

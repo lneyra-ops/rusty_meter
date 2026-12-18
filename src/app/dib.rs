@@ -1042,8 +1042,13 @@ impl super::MyApp {
         let badge = match label.as_str() {
             "Cont" if self.curr_meas.is_finite() => {
                 if self.curr_meas <= self.cont_threshold as f64 {
+                    // "BEEP" only when the meter's beeper is really on
                     Some((
-                        crate::brand::tr("BEEP", "PITA"),
+                        if self.beeper_enabled {
+                            crate::brand::tr("BEEP", "PITA")
+                        } else {
+                            crate::brand::tr("CLOSED", "CERRADO")
+                        },
                         GREEN,
                         Color32::from_rgb(0x17, 0x5c, 0x32),
                     ))

@@ -597,8 +597,14 @@ mod tests {
 
     #[test]
     fn directories_match_eframe_folder_names() {
-        assert_eq!(directory_name("default"), "rustymeter");
-        assert_eq!(directory_name("bench-psu"), "rustymeter-bench-psu");
+        let base = crate::brand::DATA_ID.to_ascii_lowercase();
+        assert_eq!(directory_name("default"), base);
+        assert_eq!(directory_name("bench-psu"), format!("{base}-bench-psu"));
+        #[cfg(not(feature = "edgar"))]
+        assert_eq!(
+            base, "rustymeter",
+            "RailMeter's folder must never be renamed"
+        );
     }
 
     #[test]
