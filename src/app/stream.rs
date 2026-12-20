@@ -16,6 +16,8 @@ const PAGE: &str = include_str!("../../assets/stream/panel.html");
 const FONT_M6: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-600-normal.woff2");
 const FONT_M8: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-800-normal.woff2");
 const FONT_J7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-latin-700-normal.woff2");
+/// Greek letters (Ω, μ): Montserrat has none, so they come from JetBrains Mono.
+const FONT_JG7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-greek-700-normal.woff2");
 
 /// What the page shows right now.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -87,6 +89,7 @@ fn respond(request_line: &str, snap: &Snap) -> Reply {
         "/f/m6.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M6.to_vec()),
         "/f/m8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M8.to_vec()),
         "/f/j7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_J7.to_vec()),
+        "/f/jg7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_JG7.to_vec()),
         _ => reply(
             "404 Not Found",
             "text/plain",
@@ -181,6 +184,30 @@ pub fn lan_ip() -> Option<std::net::IpAddr> {
     s.connect("192.0.2.1:9").ok()?;
     let ip = s.local_addr().ok()?.ip();
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
+/// The unit as the meter's screen writes it: DC/AC belongs to the mode,
+/// and resistance is Ω ("mVDC" -> "mV", "kOhm" -> "kΩ", "°C" stays).
+pub fn meter_unit(unit: &str) -> String {
+    let u = unit.trim().replace("Ohm", "Ω");
+    for kind in ["DC", "AC"] {
+        if let Some(base) = u.strip_suffix(kind)
+            && (base.ends_with('V') || base.ends_with('A'))
+        {
+            return base.to_owned();
+        }
+    }
+    u
+}
+
+/// The mode name on the panel: capitals, short enough to sit beside the
+/// longest reading ("4W Ohm" -> "4W Ω", "Period" -> "PER").
+pub fn panel_mode(label: &str) -> String {
+    match label {
+        "4W Ohm" => "4W Ω".to_owned(),
+        "Period" => "PER".to_owned(),
+        other => other.to_uppercase(),
+    }
 }
 
 /// "3.3012 VDC" -> ("3.3012", "VDC"); "OL" -> ("OL", "").
@@ -289,9 +316,9 @@ impl super::MyApp {
         }
         Snap {
             connected,
-            mode: crate::brand::word(&self.dib_mode_label()).to_owned(),
+            mode: panel_mode(&self.dib_mode_label()),
             value,
-            unit,
+            unit: meter_unit(&unit),
             last: self.stream_last.clone(),
             title: crate::brand::tr("MULTIMETER", "MULTÍMETRO").to_owned(),
             label: crate::brand::tr("LAST MEASUREMENTS", "ÚLTIMAS MEDICIONES").to_owned(),
@@ -355,8 +382,10 @@ impl super::MyApp {
             }
         });
         ui.label(tr(
-            "In OBS: add a Browser source, paste the address, Width 448, Height 252.",
-            "En OBS: agrega una fuente Navegador, pega la dirección, Ancho 448, Alto 252.",
+            "In OBS: add a Browser source and paste the address. Main stream: Width 448, \
+             Height 84. Vertical stream: add ?layout=vertical to the address, Width 324, Height 90.",
+            "En OBS: agrega una fuente Navegador y pega la dirección. Transmisión principal: \
+             Ancho 448, Alto 84. Vertical: agrega ?layout=vertical a la dirección, Ancho 324, Alto 90.",
         ));
     }
 }
@@ -385,7 +414,7 @@ mod tests {
         };
         let (st, page) = body("GET / HTTP/1.1", &snap);
         assert_eq!(st, "200 OK");
-        assert!(page.contains("LAST MEASUREMENTS"));
+        assert!(page.contains("layout=") && page.contains(".vertical #p"));
         let (st, data) = body("GET /data?x=1 HTTP/1.1", &snap);
         assert_eq!(st, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&data).unwrap();
@@ -417,6 +446,30 @@ mod tests {
         assert!(!PAGE.contains("http://") && !PAGE.contains("https://"));
         // values go in as text, never as markup
         assert!(!PAGE.contains("innerHTML"));
+    }
+
+    #[test]
+    fn units_and_modes_read_like_the_meter() {
+        assert_eq!(meter_unit("mVDC"), "mV");
+        assert_eq!(meter_unit("VAC"), "V");
+        assert_eq!(meter_unit("mADC"), "mA");
+        assert_eq!(meter_unit("kOhm"), "kΩ");
+        assert_eq!(meter_unit("MOhm"), "MΩ");
+        assert_eq!(meter_unit("°C"), "°C");
+        assert_eq!(meter_unit("mV"), "mV");
+        assert_eq!(meter_unit(""), "");
+        assert_eq!(panel_mode("VDC"), "VDC");
+        assert_eq!(panel_mode("Ohm"), "OHM");
+        assert_eq!(panel_mode("4W Ohm"), "4W Ω");
+        assert_eq!(panel_mode("Period"), "PER");
+        assert_eq!(panel_mode("Diode"), "DIODE");
+    }
+
+    #[test]
+    fn greek_font_is_served() {
+        let r = respond("GET /f/jg7.woff2 HTTP/1.1", &Snap::default());
+        assert_eq!((r.status, r.ctype), ("200 OK", "font/woff2"));
+        assert!(!r.body.is_empty());
     }
 
     #[test]
