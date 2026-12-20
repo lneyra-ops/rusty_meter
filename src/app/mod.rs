@@ -490,6 +490,11 @@ pub struct MyApp {
     stream_last_key: Option<(u64, usize)>,
     #[serde(skip)]
     stream_last: Vec<(String, String)>,
+    /// The last sample time the panel saw, and when (wall clock) it changed.
+    #[serde(skip)]
+    stream_seen_sample: f64,
+    #[serde(skip)]
+    stream_seen_at: Option<std::time::Instant>,
     /// Settings profile this window saves into. Empty while choosing one.
     #[cfg(not(target_arch = "wasm32"))]
     #[serde(default = "default_profile_name")]
@@ -746,6 +751,8 @@ impl Default for MyApp {
             stream_since: now_local(),
             stream_last_key: None,
             stream_last: Vec::new(),
+            stream_seen_sample: 0.0,
+            stream_seen_at: None,
             #[cfg(not(target_arch = "wasm32"))]
             profile_name: default_profile_name(),
             #[cfg(not(target_arch = "wasm32"))]

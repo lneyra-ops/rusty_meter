@@ -290,7 +290,20 @@ impl super::MyApp {
 
     fn stream_snap_now(&mut self) -> Snap {
         let connected = self.connection_state == super::ConnectionState::Connected;
-        let live = connected && self.curr_meas.is_finite() && !self.scpi_is_psu;
+        // Never show an old number: a reading counts only while new samples
+        // keep arriving. Checked on the wall clock here because the app's own
+        // 3 s check does not run while the window is minimized.
+        let now = std::time::Instant::now();
+        if self.last_sample_time != self.stream_seen_sample {
+            self.stream_seen_sample = self.last_sample_time;
+            self.stream_seen_at = (self.last_sample_time != 0.0).then_some(now);
+        }
+        let max_age =
+            Duration::from_secs_f64((2.5 * self.poll_interval_ms as f64 / 1000.0).max(3.0));
+        let fresh = self
+            .stream_seen_at
+            .is_some_and(|t| now.duration_since(t) <= max_age);
+        let live = connected && fresh && self.curr_meas.is_finite() && !self.scpi_is_psu;
         let (value, unit) = if live {
             self.dib_lcd_text()
         } else {
@@ -463,6 +476,29 @@ mod tests {
         assert_eq!(panel_mode("4W Ohm"), "4W Ω");
         assert_eq!(panel_mode("Period"), "PER");
         assert_eq!(panel_mode("Diode"), "DIODE");
+    }
+
+    #[test]
+    fn an_old_reading_is_never_shown() {
+        let mut a = super::super::MyApp {
+            connection_state: super::super::ConnectionState::Connected,
+            curr_meas: 3.3,
+            ..Default::default()
+        };
+        // connected but no sample yet: dashes
+        assert_eq!(a.stream_snap_now().value, "");
+        // a new sample arrives: the reading shows
+        a.last_sample_time = 12.0;
+        assert_ne!(a.stream_snap_now().value, "");
+        // no new sample for longer than the limit (window minimized, meter
+        // switched off): dashes, even though the old number is still held
+        a.stream_seen_at = Some(std::time::Instant::now() - Duration::from_secs(10));
+        assert_eq!(a.stream_snap_now().value, "");
+        // disconnected: dashes
+        a.last_sample_time = 13.0;
+        assert_ne!(a.stream_snap_now().value, "");
+        a.connection_state = super::super::ConnectionState::Disconnected;
+        assert_eq!(a.stream_snap_now().value, "");
     }
 
     #[test]
