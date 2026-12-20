@@ -39,8 +39,8 @@ text-shadow:0 1px 3px rgba(0,0,0,.75),0 0 8px rgba(0,0,0,.45)}
 </div>
 <script>
 (function(){
-var q=/[?&]layout=([a-z]+)/.exec(location.search);
-document.body.className=(q&&q[1]==="vertical")?"vertical":"main";
+var q=/[?&]layout=([a-z]+)/i.exec(location.search);
+document.body.className=(q&&q[1].toLowerCase()==="vertical")?"vertical":"main";
 var $=function(i){return document.getElementById(i)};
 var p=$("p"),val=$("val"),unit=$("unit"),mode=$("mode");
 function show(d){
