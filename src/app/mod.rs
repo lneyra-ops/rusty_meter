@@ -219,6 +219,8 @@ pub struct MyApp {
     diode_muted: bool,
     #[serde(skip)]
     diode_mute_tries: u8,
+    /// ON commands sent since entering continuity (a few, not forever)
+    cont_beep_tries: u8,
     /// Send *RST when disconnecting. Off by default: disconnecting must leave
     /// the meter exactly as it is. (New saved name, so the old default "on"
     /// is not carried over.)
@@ -684,6 +686,7 @@ impl Default for MyApp {
             beeper_enabled: true,         // Default to on, per meter spec
             diode_muted: false,
             diode_mute_tries: 0,
+            cont_beep_tries: 0,
             rst_on_disconnect: false, // leave the meter as it is
             cont_threshold: 50,       // Default continuity threshold: 50 ohms
             diod_threshold: 2.0,      // Default diode threshold: 2.0 volts (mid-range)
@@ -1016,6 +1019,16 @@ impl MyApp {
         if let Some(on) = meter_beep {
             self.beeper_enabled = on;
         }
+        // Continuity must always beep (Luiggy, 23 Dec): if the meter's
+        // beeper is off here, turn it on (a few tries, not forever).
+        if self.metermode == MeterMode::Cont
+            && meter_beep == Some(false)
+            && self.cont_beep_tries < 3
+        {
+            self.cont_beep_tries += 1;
+            self.beeper_enabled = true;
+            self.queue_scpi("SYST:BEEP:STATe ON\n", false);
+        }
     }
 
     fn request_ui_refresh(&mut self) {
@@ -1271,6 +1284,7 @@ impl MyApp {
             return;
         }
         self.metermode = mode;
+        self.cont_beep_tries = 0;
         self.curr_unit = unit.unwrap_or(mode.default_unit()).to_owned();
         // the last reading and range belong to the old mode
         self.curr_meas = f64::NAN;
@@ -1673,8 +1687,9 @@ mod usb_follow_tests {
         assert!(a.diode_muted && a.beeper_enabled);
         a.beeper_policy(Some(true)); // back on
         assert!(!a.diode_muted && a.beeper_enabled);
-        a.beeper_policy(Some(false)); // user switched it off on the meter
-        assert!(!a.beeper_enabled);
+        a.beeper_policy(Some(false)); // switched off on the meter: continuity turns it on again
+        assert!(a.beeper_enabled);
+        assert_eq!(a.cont_beep_tries, 1);
     }
 
     #[test]
@@ -1697,15 +1712,25 @@ mod usb_follow_tests {
     }
 
     #[test]
-    fn beeper_that_was_off_stays_off_after_diode() {
+    fn continuity_always_beeps() {
         let mut a = app();
-        a.beeper_enabled = true; // old saved app value
         a.metermode = MeterMode::Diod; // connected with the meter in diode
-        a.beeper_policy(Some(false)); // meter: beeper off
-        assert!(!a.beeper_enabled, "the meter's own setting wins");
-        a.metermode = MeterMode::Cont;
-        a.beeper_policy(Some(false));
-        assert!(!a.diode_muted && !a.beeper_enabled, "nothing turned on");
+        a.beeper_policy(Some(false)); // meter: beeper off (left muted earlier)
+        assert!(!a.beeper_enabled, "diode stays silent");
+        a.adopt_mode(MeterMode::Cont, None);
+        a.beeper_policy(Some(false)); // leaves diode
+        a.beeper_policy(Some(false)); // still off: ON is sent
+        assert!(a.beeper_enabled, "continuity turns it on");
+        assert_eq!(a.cont_beep_tries, 1);
+        for _ in 0..5 {
+            a.beeper_policy(Some(false)); // a meter that ignores it
+        }
+        assert_eq!(a.cont_beep_tries, 3, "a few tries, not forever");
+        // other modes leave the beeper as the meter has it
+        let mut b = app();
+        b.metermode = MeterMode::Vdc;
+        b.beeper_policy(Some(false));
+        assert!(!b.beeper_enabled && b.cont_beep_tries == 0);
     }
 
     #[test]
