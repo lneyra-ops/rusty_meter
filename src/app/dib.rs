@@ -218,6 +218,20 @@ pub struct ReportTask {
     pub manual: bool,
 }
 
+/// A number the way the XDM screen writes it: `int` digits before the point
+/// (leading zeros), `dec` after, "-" only when the shown digits are not all
+/// zero ("0000.2", "0.9711", "-0001.2", never "-000.0").
+pub(super) fn meter_style(v: f64, int: usize, dec: usize) -> String {
+    let width = int + if dec > 0 { dec + 1 } else { 0 };
+    let body = format!("{:0width$.dec$}", v.abs());
+    let sign = if v < 0.0 && !body.trim_matches(['0', '.']).is_empty() {
+        "-"
+    } else {
+        ""
+    };
+    format!("{sign}{body}")
+}
+
 impl Default for DibUi {
     fn default() -> Self {
         Self {
@@ -1030,17 +1044,21 @@ impl super::MyApp {
     pub(super) fn dib_lcd_text(&self) -> (String, String) {
         let (val, unit) = self.lcd_text();
         let diode = self.dib_mode_label() == "Diode";
-        if diode
+        // the OWON screen format; other meters keep their own digits
+        let owon = self.connection_type == super::ConnectionType::ScpiSerial;
+        if owon
+            && diode
             && self.curr_meas.is_finite()
             && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
         {
-            (format!("{:.4}", self.curr_meas), "V".to_owned()) // like the XDM 3 V diode range: 0.9711 V
-        } else if self.metermode == MeterMode::Cont
+            (meter_style(self.curr_meas, 1, 4), "V".to_owned()) // like the XDM 3 V diode range: 0.9711 V
+        } else if owon
+            && self.metermode == MeterMode::Cont
             && self.curr_meas.is_finite()
             && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
         {
             // like the XDM in continuity (1000 Ω range): "0000.2 Ω"
-            (format!("{:06.1}", self.curr_meas), unit)
+            (meter_style(self.curr_meas, 4, 1), unit)
         } else if !self.curr_meas.is_finite() {
             ("- - - -".to_owned(), String::new())
         } else {
@@ -1325,7 +1343,8 @@ impl super::MyApp {
         if beep_mode && self.rangecmd.is_none() {
             // one row: Beeper left, Auto-scale right
             let mut beeper = self.beeper_enabled;
-            let cont = self.metermode == MeterMode::Cont; // continuity always beeps
+            // continuity always beeps: locked while the meter's beeper is on
+            let cont = self.metermode == MeterMode::Cont && self.beeper_enabled;
             if cont {
                 beeper = true;
             }
@@ -1350,6 +1369,7 @@ impl super::MyApp {
             });
             if b_changed {
                 self.beeper_enabled = beeper;
+                self.cont_beep_tries = 0; // a click is a fresh try
                 self.queue_scpi(
                     if beeper {
                         "SYST:BEEP:STATe ON\n"
@@ -1366,15 +1386,24 @@ impl super::MyApp {
         }
         if beep_mode {
             let mut beeper = self.beeper_enabled;
-            let cont = self.metermode == MeterMode::Cont; // continuity always beeps
+            // continuity always beeps: locked while the meter's beeper is on
+            let cont = self.metermode == MeterMode::Cont && self.beeper_enabled;
             if cont {
                 beeper = true;
             }
-            if ui.add_enabled(!cont, egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")))
-                    .on_disabled_hover_text(crate::brand::tr("Always on in continuity", "Siempre activo en continuidad"))
+            if ui
+                .add_enabled(
+                    !cont,
+                    egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")),
+                )
+                .on_disabled_hover_text(crate::brand::tr(
+                    "Always on in continuity",
+                    "Siempre activo en continuidad",
+                ))
                 .changed()
             {
                 self.beeper_enabled = beeper;
+                self.cont_beep_tries = 0; // a click is a fresh try
                 self.queue_scpi(
                     if beeper {
                         "SYST:BEEP:STATe ON\n"
@@ -4609,7 +4638,11 @@ impl super::MyApp {
         } else if value >= 1e9 {
             "OL".into()
         } else if m.is_diode() {
-            format!("{value} V")
+            format!("{} V", meter_style(value, 1, 4))
+        } else if m.mode == "Cont" {
+            format!("{} {}", meter_style(value, 4, 1), b.unit)
+                .trim()
+                .to_owned()
         } else {
             format!("{num_txt} {}", b.unit).trim().to_owned()
         };

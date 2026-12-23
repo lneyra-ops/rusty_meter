@@ -1002,6 +1002,9 @@ impl MyApp {
                 self.diode_muted = true;
                 self.diode_mute_tries = 0;
             }
+            if meter_beep == Some(false) {
+                self.diode_mute_tries = 0; // muted: only failed tries count
+            }
             // a few tries, not forever, if a meter ignores the command
             if meter_beep == Some(true) && self.diode_mute_tries < 3 {
                 self.diode_mute_tries += 1;
@@ -1768,6 +1771,19 @@ mod usb_follow_tests {
         }
         a.beeper_policy(Some(false));
         assert_eq!(sent(&mut rx).len(), 4, "only failed tries count");
+    }
+
+    #[test]
+    fn diode_keeps_muting_when_turned_on_at_the_meter() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut a = app();
+        a.serial_tx = Some(tx);
+        a.metermode = MeterMode::Diod;
+        for _ in 0..6 {
+            a.beeper_policy(Some(true)); // turned on at the meter's keys
+            a.beeper_policy(Some(false)); // the app muted it again
+        }
+        assert_eq!(sent(&mut rx).len(), 6, "muted every time, not 3 times");
     }
 
     #[test]

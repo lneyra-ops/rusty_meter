@@ -532,15 +532,24 @@ impl super::MyApp {
             // Beeper + thresholds for SCPI CONT/DIOD
             if self.metermode == MeterMode::Cont || self.metermode == MeterMode::Diod {
                 let mut beeper = self.beeper_enabled;
-                let cont = self.metermode == MeterMode::Cont; // continuity always beeps
+                // continuity always beeps: locked while the meter's beeper is on
+                let cont = self.metermode == MeterMode::Cont && self.beeper_enabled;
                 if cont {
                     beeper = true;
                 }
-                if ui.add_enabled(!cont, egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")))
-                    .on_disabled_hover_text(crate::brand::tr("Always on in continuity", "Siempre activo en continuidad"))
+                if ui
+                    .add_enabled(
+                        !cont,
+                        egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")),
+                    )
+                    .on_disabled_hover_text(crate::brand::tr(
+                        "Always on in continuity",
+                        "Siempre activo en continuidad",
+                    ))
                     .changed()
                 {
                     self.beeper_enabled = beeper;
+                    self.cont_beep_tries = 0; // a click is a fresh try
                     self.queue_scpi(
                         if beeper {
                             "SYST:BEEP:STATe ON\n"
@@ -1082,7 +1091,7 @@ impl super::MyApp {
             }
         }
         if got_new && super::rawlog::active() {
-            let (v, u) = self.lcd_text();
+            let (v, u) = self.dib_lcd_text(); // what the big display shows
             super::rawlog::note("shown", &format!("{} {u}", v.trim()));
         }
     }
@@ -1106,6 +1115,9 @@ impl super::MyApp {
             self.drain_serial(now);
         }
         self.drain_meter_updates();
+        self.meter_health_tick(now);
+        // mode follows the meter while hidden too (recording waits for it)
+        self.dib_push_trace(now);
         self.flush_cmd_backlog();
         self.job_record_tick(now);
         self.stream_tick();
@@ -1116,6 +1128,65 @@ impl super::MyApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(
             std::cmp::min(self.graph_update_interval_ms, self.poll_interval_ms).max(50),
         ));
+    }
+
+    /// Meter lost (cable, power) and no-new-reading checks. Also runs while
+    /// the window is hidden, so a frozen number is never recorded.
+    pub(super) fn meter_health_tick(&mut self, now: f64) {
+        // The meter task ended by itself: cable pulled, meter off or not answering.
+        if self.meter_lost {
+            self.meter_lost = false;
+            let mut return_quiet = false;
+            if self.connection_state == super::ConnectionState::Connected {
+                // port there but never a reading (meter switched off): keep
+                // trying quietly instead of "connected again / lost" every time
+                let answered = self.got_reading;
+                self.disconnect();
+                if !answered && self.auto_connect && !self.user_disconnected {
+                    self.connection_error = Some(crate::trf!(
+                        "No answer from the meter on {} – is it switched on? Still trying…",
+                        "El medidor en {} no responde – ¿está encendido? Sigo intentando…",
+                        self.serial_port.trim()
+                    ));
+                    return_quiet = true;
+                } else if self.auto_connect && !self.user_disconnected {
+                    self.reconnect_pending = true;
+                    self.connection_error = Some(
+                        crate::brand::tr("Meter lost – it reconnects by itself when it's back (USB cable, power)", "Medidor perdido – se reconecta solo cuando vuelva (cable USB, corriente)")
+                            .to_owned(),
+                    );
+                } else {
+                    self.connection_error = Some(
+                        crate::brand::tr(
+                            "Meter lost – check the USB cable and power, then Connect",
+                            "Medidor perdido – revisa el cable USB y la corriente, luego Conectar",
+                        )
+                        .to_owned(),
+                    );
+                }
+                if !return_quiet {
+                    self.dib.toast_pending = Some(
+                        crate::brand::tr(
+                            "⚠ Meter disconnected – readings stopped",
+                            "⚠ Medidor desconectado – lecturas detenidas",
+                        )
+                        .to_owned(),
+                    );
+                }
+            }
+        }
+        // No new reading for 3 s: show "no reading" instead of a frozen value,
+        // so a stale number is never graphed, recorded or marked.
+        if self.connection_state == super::ConnectionState::Connected && !self.scpi_is_psu {
+            if self.last_sample_time == 0.0 {
+                self.last_sample_time = now;
+            } else if now - self.last_sample_time
+                > (2.5 * self.poll_interval_ms as f64 / 1000.0).max(3.0)
+                && self.curr_meas.is_finite()
+            {
+                self.curr_meas = f64::NAN;
+            }
+        }
     }
 
     /// Mode and status the meter task sent. Also called while the window is
@@ -1267,61 +1338,8 @@ impl super::MyApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.stream_tick();
 
-        // The meter task ended by itself: cable pulled, meter off or not answering.
-        if self.meter_lost {
-            self.meter_lost = false;
-            let mut return_quiet = false;
-            if self.connection_state == super::ConnectionState::Connected {
-                // port there but never a reading (meter switched off): keep
-                // trying quietly instead of "connected again / lost" every time
-                let answered = self.got_reading;
-                self.disconnect();
-                if !answered && self.auto_connect && !self.user_disconnected {
-                    self.connection_error = Some(crate::trf!(
-                        "No answer from the meter on {} – is it switched on? Still trying…",
-                        "El medidor en {} no responde – ¿está encendido? Sigo intentando…",
-                        self.serial_port.trim()
-                    ));
-                    return_quiet = true;
-                } else if self.auto_connect && !self.user_disconnected {
-                    self.reconnect_pending = true;
-                    self.connection_error = Some(
-                        crate::brand::tr("Meter lost – it reconnects by itself when it's back (USB cable, power)", "Medidor perdido – se reconecta solo cuando vuelva (cable USB, corriente)")
-                            .to_owned(),
-                    );
-                } else {
-                    self.connection_error = Some(
-                        crate::brand::tr(
-                            "Meter lost – check the USB cable and power, then Connect",
-                            "Medidor perdido – revisa el cable USB y la corriente, luego Conectar",
-                        )
-                        .to_owned(),
-                    );
-                }
-                if !return_quiet {
-                    self.dib.toast_pending = Some(
-                        crate::brand::tr(
-                            "⚠ Meter disconnected – readings stopped",
-                            "⚠ Medidor desconectado – lecturas detenidas",
-                        )
-                        .to_owned(),
-                    );
-                }
-            }
-        }
-        // No new reading for 3 s: show "no reading" instead of a frozen value,
-        // so a stale number is never graphed, recorded or marked.
-        if self.connection_state == super::ConnectionState::Connected && !self.scpi_is_psu {
-            let now = ui.ctx().input(|i| i.time);
-            if self.last_sample_time == 0.0 {
-                self.last_sample_time = now;
-            } else if now - self.last_sample_time
-                > (2.5 * self.poll_interval_ms as f64 / 1000.0).max(3.0)
-                && self.curr_meas.is_finite()
-            {
-                self.curr_meas = f64::NAN;
-            }
-        }
+        let now = ui.ctx().input(|i| i.time);
+        self.meter_health_tick(now);
 
         // After *IDN? is stored on `device`, play dialect bootstrap then user connect macros.
         if self.connection_type == super::ConnectionType::ScpiSerial

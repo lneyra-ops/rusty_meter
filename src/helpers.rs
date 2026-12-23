@@ -219,9 +219,7 @@ pub fn owon_text(
         "-"
     } else if matches!(mode, MeterMode::Vdc | MeterMode::Adc)
         && n > 0.0
-        && !format!("{:.dec$}", n)
-            .trim_matches(['0', '.'])
-            .is_empty()
+        && !format!("{:.dec$}", n).trim_matches(['0', '.']).is_empty()
     {
         // the XDM shows "+04.1032 VDC" on positive DC readings
         "+"
@@ -354,7 +352,10 @@ mod tests {
         );
         // XDM1041 (55,000 counts)
         let v41 = ["50mV", "500mV", "5V", "50V", "500V", "1000V"];
-        assert_eq!(t(1.14673, MeterMode::Vdc, &v41, None, 5, 1.1), "+1.1467 VDC");
+        assert_eq!(
+            t(1.14673, MeterMode::Vdc, &v41, None, 5, 1.1),
+            "+1.1467 VDC"
+        );
         assert_eq!(t(0.3, MeterMode::Vdc, &v41, None, 5, 1.1), "+300.00 mVDC");
         assert!(owon_text(9.9e37, MeterMode::Res, &r51, None, 6, 1.5).is_none());
         assert!(owon_text(0.45, MeterMode::Diod, &r51, None, 6, 1.5).is_none());

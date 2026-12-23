@@ -495,8 +495,19 @@ mod tests {
         assert_eq!(meter_unit(&u), "Ω");
         a.curr_meas = 512.34;
         assert_eq!(a.dib_lcd_text().0, "0512.3");
+        a.curr_meas = -0.04; // lead offset: no minus on a zero reading
+        assert_eq!(a.dib_lcd_text().0, "0000.0");
+        a.curr_meas = -1.2;
+        assert_eq!(a.dib_lcd_text().0, "-0001.2");
+        a.adopt_mode(MeterMode::Diod, None);
+        a.curr_meas = -0.00004;
+        assert_eq!(a.dib_lcd_text().0, "0.0000");
+        a.adopt_mode(MeterMode::Cont, None);
         a.curr_meas = 9.9e37; // probes open
-        assert_ne!(a.dib_lcd_text().0, "9900000000000000000000000000000000000.0");
+        assert_ne!(
+            a.dib_lcd_text().0,
+            "9900000000000000000000000000000000000.0"
+        );
     }
 
     #[test]
