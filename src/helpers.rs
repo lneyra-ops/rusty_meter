@@ -217,6 +217,14 @@ pub fn owon_text(
             .is_empty()
     {
         "-"
+    } else if matches!(mode, MeterMode::Vdc | MeterMode::Adc)
+        && n > 0.0
+        && !format!("{:.dec$}", n)
+            .trim_matches(['0', '.'])
+            .is_empty()
+    {
+        // the XDM shows "+04.1032 VDC" on positive DC readings
+        "+"
     } else {
         ""
     };
@@ -304,28 +312,28 @@ mod tests {
         assert_eq!(t(2.2e6, MeterMode::Res, &r51, None, 6, 1.5), "02.2000 MOhm");
         assert_eq!(
             t(1.146734, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
-            "1.14673 VDC"
+            "+1.14673 VDC"
         );
         assert_eq!(
             t(0.0123456, MeterMode::Vdc, &v51, None, 6, 1.5),
-            "012.346 mVDC"
+            "+012.346 mVDC"
         );
         assert_eq!(
             t(0.0123456, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
-            "0.01235 VDC"
+            "+0.01235 VDC"
         );
         assert_eq!(
             t(3.3012, MeterMode::Vdc, &v51, Some("10V"), 6, 1.5),
-            "03.3012 VDC"
+            "+03.3012 VDC"
         );
         assert_eq!(
             t(-3.3012, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
             "-03.301 VDC"
         );
-        // leading zeros like the meter (10 V range, Medium: "00.003")
+        // leading zeros and the "+" like the meter (10 V range, Medium: "+00.003")
         assert_eq!(
             t(0.003, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
-            "00.003 VDC"
+            "+00.003 VDC"
         );
         assert_eq!(
             t(-0.003, MeterMode::Vdc, &v51, Some("10V"), 5, 1.5),
@@ -337,17 +345,17 @@ mod tests {
         );
         assert_eq!(
             t(1.5, MeterMode::Vdc, &v51, Some("100V"), 5, 1.5),
-            "001.50 VDC"
+            "+001.50 VDC"
         );
         // the reported range no longer fits (reading jumped): use the one that does
         assert_eq!(
             t(12.0, MeterMode::Vdc, &v51, Some("1V"), 6, 1.5),
-            "12.0000 VDC"
+            "+12.0000 VDC"
         );
         // XDM1041 (55,000 counts)
         let v41 = ["50mV", "500mV", "5V", "50V", "500V", "1000V"];
-        assert_eq!(t(1.14673, MeterMode::Vdc, &v41, None, 5, 1.1), "1.1467 VDC");
-        assert_eq!(t(0.3, MeterMode::Vdc, &v41, None, 5, 1.1), "300.00 mVDC");
+        assert_eq!(t(1.14673, MeterMode::Vdc, &v41, None, 5, 1.1), "+1.1467 VDC");
+        assert_eq!(t(0.3, MeterMode::Vdc, &v41, None, 5, 1.1), "+300.00 mVDC");
         assert!(owon_text(9.9e37, MeterMode::Res, &r51, None, 6, 1.5).is_none());
         assert!(owon_text(0.45, MeterMode::Diod, &r51, None, 6, 1.5).is_none());
     }

@@ -1034,7 +1034,7 @@ impl super::MyApp {
             && self.curr_meas.is_finite()
             && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
         {
-            (format!("{:.1}", self.curr_meas * 1000.0), "mV".to_owned())
+            (format!("{:.4}", self.curr_meas), "V".to_owned()) // like the XDM 3 V diode range: 0.9711 V
         } else if !self.curr_meas.is_finite() {
             ("- - - -".to_owned(), String::new())
         } else {
