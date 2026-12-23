@@ -60,7 +60,11 @@ impl super::MyApp {
 
     fn job_row(&self, kind: &'static str, line: &str, note: &str) -> Row {
         // saved exactly as the big display shows it (= the meter's screen)
-        let (shown_v, shown_u) = self.lcd_text();
+        let (shown_v, shown_u) = if self.metermode == MeterMode::Diod {
+            self.dib_lcd_text() // diode: 0.9711 V, as on the screen
+        } else {
+            self.lcd_text()
+        };
         Row {
             kind,
             mode: self.metermode.button_label().to_owned(),

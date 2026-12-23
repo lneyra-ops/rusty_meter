@@ -1319,11 +1319,15 @@ impl super::MyApp {
         if beep_mode && self.rangecmd.is_none() {
             // one row: Beeper left, Auto-scale right
             let mut beeper = self.beeper_enabled;
+            let cont = self.metermode == MeterMode::Cont; // continuity always beeps
+            if cont {
+                beeper = true;
+            }
             let mut auto_scale = self.auto_scale_units(&self.metermode);
             let (mut b_changed, mut s_changed) = (false, false);
             ui.horizontal(|ui| {
-                b_changed = ui
-                    .checkbox(&mut beeper, crate::brand::tr("Beeper", "Pitido"))
+                b_changed = ui.add_enabled(!cont, egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")))
+                    .on_disabled_hover_text(crate::brand::tr("Always on in continuity", "Siempre activo en continuidad"))
                     .changed();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     s_changed = ui
@@ -1356,8 +1360,12 @@ impl super::MyApp {
         }
         if beep_mode {
             let mut beeper = self.beeper_enabled;
-            if ui
-                .checkbox(&mut beeper, crate::brand::tr("Beeper", "Pitido"))
+            let cont = self.metermode == MeterMode::Cont; // continuity always beeps
+            if cont {
+                beeper = true;
+            }
+            if ui.add_enabled(!cont, egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")))
+                    .on_disabled_hover_text(crate::brand::tr("Always on in continuity", "Siempre activo en continuidad"))
                 .changed()
             {
                 self.beeper_enabled = beeper;

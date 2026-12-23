@@ -532,8 +532,12 @@ impl super::MyApp {
             // Beeper + thresholds for SCPI CONT/DIOD
             if self.metermode == MeterMode::Cont || self.metermode == MeterMode::Diod {
                 let mut beeper = self.beeper_enabled;
-                if ui
-                    .checkbox(&mut beeper, crate::brand::tr("Beeper", "Pitido"))
+                let cont = self.metermode == MeterMode::Cont; // continuity always beeps
+                if cont {
+                    beeper = true;
+                }
+                if ui.add_enabled(!cont, egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")))
+                    .on_disabled_hover_text(crate::brand::tr("Always on in continuity", "Siempre activo en continuidad"))
                     .changed()
                 {
                     self.beeper_enabled = beeper;
@@ -1101,6 +1105,7 @@ impl super::MyApp {
         if self.connection_type != super::ConnectionType::Victor86bcdSerial {
             self.drain_serial(now);
         }
+        self.drain_meter_updates();
         self.flush_cmd_backlog();
         self.job_record_tick(now);
         self.stream_tick();
@@ -1111,6 +1116,37 @@ impl super::MyApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(
             std::cmp::min(self.graph_update_interval_ms, self.poll_interval_ms).max(50),
         ));
+    }
+
+    /// Mode and status the meter task sent. Also called while the window is
+    /// hidden, so the beeper rules keep working and the task never waits on
+    /// a full channel.
+    pub(super) fn drain_meter_updates(&mut self) {
+        // Mode first: `adopt_mode` resets range to auto. The status snapshot
+        // then applies AUTO?/RANGE? from the same poll.
+        let mut mode_updates = Vec::new();
+        if let Some(ref mut rx) = self.mode_rx {
+            while let Ok(update) = rx.try_recv() {
+                mode_updates.push(update);
+            }
+        }
+        for (mode, unit) in mode_updates {
+            let changed = mode != self.metermode;
+            self.adopt_mode(mode, Some(&unit));
+            if changed && self.value_debug {
+                println!("Updated metermode to: {mode:?}");
+            }
+        }
+
+        let mut status_updates = Vec::new();
+        if let Some(ref mut rx) = self.status_rx {
+            while let Ok(status) = rx.try_recv() {
+                status_updates.push(status);
+            }
+        }
+        for status in status_updates {
+            self.apply_meter_status(status);
+        }
     }
 
     pub fn update(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1301,31 +1337,7 @@ impl super::MyApp {
             }
         }
 
-        // Mode first: `adopt_mode` resets range to auto. The status snapshot
-        // then applies AUTO?/RANGE? from the same poll.
-        let mut mode_updates = Vec::new();
-        if let Some(ref mut rx) = self.mode_rx {
-            while let Ok(update) = rx.try_recv() {
-                mode_updates.push(update);
-            }
-        }
-        for (mode, unit) in mode_updates {
-            let changed = mode != self.metermode;
-            self.adopt_mode(mode, Some(&unit));
-            if changed && self.value_debug {
-                println!("Updated metermode to: {mode:?}");
-            }
-        }
-
-        let mut status_updates = Vec::new();
-        if let Some(ref mut rx) = self.status_rx {
-            while let Ok(status) = rx.try_recv() {
-                status_updates.push(status);
-            }
-        }
-        for status in status_updates {
-            self.apply_meter_status(status);
-        }
+        self.drain_meter_updates();
 
         // Drain every pending PSU update. Sample and Status touch different
         // fields, so both kinds must be applied; within each kind only the last

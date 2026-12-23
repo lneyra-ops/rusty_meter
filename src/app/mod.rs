@@ -219,7 +219,9 @@ pub struct MyApp {
     diode_muted: bool,
     #[serde(skip)]
     diode_mute_tries: u8,
-    /// ON commands sent since entering continuity (a few, not forever)
+    /// ON commands sent in continuity that the meter did not take yet
+    /// (a few, not forever)
+    #[serde(skip)]
     cont_beep_tries: u8,
     /// Send *RST when disconnecting. Off by default: disconnecting must leave
     /// the meter exactly as it is. (New saved name, so the old default "on"
@@ -1008,16 +1010,24 @@ impl MyApp {
             return;
         }
         if self.diode_muted {
-            // left diode: put the beeper back as it was, then trust the meter again
-            if !self.beeper_enabled || meter_beep == Some(true) {
+            if self.metermode == MeterMode::Cont && meter_beep.is_some() {
+                // continuity has its own rule below (always on, limited tries)
                 self.diode_muted = false;
-            } else if meter_beep == Some(false) {
-                self.queue_scpi("SYST:BEEP:STATe ON\n", false);
+            } else {
+                // left diode: put the beeper back as it was, then trust the meter again
+                if !self.beeper_enabled || meter_beep == Some(true) {
+                    self.diode_muted = false;
+                } else if meter_beep == Some(false) {
+                    self.queue_scpi("SYST:BEEP:STATe ON\n", false);
+                }
+                return;
             }
-            return;
         }
         if let Some(on) = meter_beep {
             self.beeper_enabled = on;
+        }
+        if meter_beep == Some(true) {
+            self.cont_beep_tries = 0; // the meter took it: only failed tries count
         }
         // Continuity must always beep (Luiggy, 23 Dec): if the meter's
         // beeper is off here, turn it on (a few tries, not forever).
@@ -1173,6 +1183,7 @@ impl MyApp {
             self.clear_agent_trace();
         }
         self.diode_muted = false;
+        self.cont_beep_tries = 0;
         self.curr_meter = range_table_meter(idn);
         self.rangecmd = RangeCmd::new(&self.curr_meter, self.metermode);
         self.curr_range = 0;
@@ -1504,6 +1515,7 @@ impl MyApp {
         self.restore_beep
             .store(self.diode_muted && self.beeper_enabled, Ordering::SeqCst);
         self.diode_muted = false;
+        self.cont_beep_tries = 0;
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(()); // Signal the serial task to shut down
         }
@@ -1684,7 +1696,7 @@ mod usb_follow_tests {
         assert!(a.beeper_enabled);
         a.metermode = MeterMode::Cont;
         a.beeper_policy(Some(false)); // still off: app asks for ON
-        assert!(a.diode_muted && a.beeper_enabled);
+        assert!(!a.diode_muted && a.beeper_enabled && a.cont_beep_tries == 1);
         a.beeper_policy(Some(true)); // back on
         assert!(!a.diode_muted && a.beeper_enabled);
         a.beeper_policy(Some(false)); // switched off on the meter: continuity turns it on again
@@ -1711,6 +1723,53 @@ mod usb_follow_tests {
         assert!(!b.restore_beep.load(Ordering::SeqCst));
     }
 
+    /// The beeper commands the app sent.
+    fn sent(rx: &mut tokio::sync::mpsc::Receiver<String>) -> Vec<String> {
+        let mut v = Vec::new();
+        while let Ok(c) = rx.try_recv() {
+            if c.contains("BEEP") {
+                v.push(c.trim().to_owned());
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn beeper_commands_diode_off_continuity_on_limited() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut a = app();
+        a.serial_tx = Some(tx);
+        a.metermode = MeterMode::Diod;
+        a.beeper_policy(Some(true)); // beeper on when diode starts
+        assert_eq!(sent(&mut rx), ["SYST:BEEP:STATe OFF"], "diode mutes it");
+        for _ in 0..5 {
+            a.beeper_policy(Some(false));
+        }
+        assert!(sent(&mut rx).is_empty(), "diode: never ON");
+        // to continuity with a meter that ignores ON: at most 3, not every poll
+        a.adopt_mode(MeterMode::Cont, None);
+        for _ in 0..10 {
+            a.beeper_policy(Some(false));
+        }
+        assert_eq!(sent(&mut rx).len(), 3);
+        // reconnect: tries again
+        a.disconnect();
+        let (tx2, rx2) = tokio::sync::mpsc::channel(64);
+        rx = rx2;
+        a.serial_tx = Some(tx2);
+        a.metermode = MeterMode::Cont;
+        a.beeper_policy(Some(false));
+        assert_eq!(sent(&mut rx), ["SYST:BEEP:STATe ON"]);
+        // the meter took it, later switched off again: turned on again
+        a.beeper_policy(Some(true));
+        for _ in 0..3 {
+            a.beeper_policy(Some(false));
+            a.beeper_policy(Some(true));
+        }
+        a.beeper_policy(Some(false));
+        assert_eq!(sent(&mut rx).len(), 4, "only failed tries count");
+    }
+
     #[test]
     fn continuity_always_beeps() {
         let mut a = app();
@@ -1718,8 +1777,7 @@ mod usb_follow_tests {
         a.beeper_policy(Some(false)); // meter: beeper off (left muted earlier)
         assert!(!a.beeper_enabled, "diode stays silent");
         a.adopt_mode(MeterMode::Cont, None);
-        a.beeper_policy(Some(false)); // leaves diode
-        a.beeper_policy(Some(false)); // still off: ON is sent
+        a.beeper_policy(Some(false)); // still off: ON is sent right away
         assert!(a.beeper_enabled, "continuity turns it on");
         assert_eq!(a.cont_beep_tries, 1);
         for _ in 0..5 {
