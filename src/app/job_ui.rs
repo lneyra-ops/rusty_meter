@@ -60,8 +60,8 @@ impl super::MyApp {
 
     fn job_row(&self, kind: &'static str, line: &str, note: &str) -> Row {
         // saved exactly as the big display shows it (= the meter's screen)
-        let (shown_v, shown_u) = if self.metermode == MeterMode::Diod {
-            self.dib_lcd_text() // diode: 0.9711 V, as on the screen
+        let (shown_v, shown_u) = if matches!(self.metermode, MeterMode::Diod | MeterMode::Cont) {
+            self.dib_lcd_text() // as on the screen: 0.9711 V, 0000.2 Ω
         } else {
             self.lcd_text()
         };

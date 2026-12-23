@@ -479,6 +479,27 @@ mod tests {
     }
 
     #[test]
+    fn diode_and_continuity_read_like_the_meter() {
+        use crate::multimeter::MeterMode;
+        let mut a = super::super::MyApp {
+            connection_state: super::super::ConnectionState::Connected,
+            ..Default::default()
+        };
+        a.adopt_mode(MeterMode::Diod, None);
+        a.curr_meas = 0.9711;
+        assert_eq!(a.dib_lcd_text(), ("0.9711".into(), "V".into()));
+        a.adopt_mode(MeterMode::Cont, None);
+        a.curr_meas = 0.17764;
+        let (v, u) = a.dib_lcd_text();
+        assert_eq!(v, "0000.2");
+        assert_eq!(meter_unit(&u), "Ω");
+        a.curr_meas = 512.34;
+        assert_eq!(a.dib_lcd_text().0, "0512.3");
+        a.curr_meas = 9.9e37; // probes open
+        assert_ne!(a.dib_lcd_text().0, "9900000000000000000000000000000000000.0");
+    }
+
+    #[test]
     fn an_old_reading_is_never_shown() {
         let mut a = super::super::MyApp {
             connection_state: super::super::ConnectionState::Connected,

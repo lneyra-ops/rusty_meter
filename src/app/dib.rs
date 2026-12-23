@@ -1035,6 +1035,12 @@ impl super::MyApp {
             && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
         {
             (format!("{:.4}", self.curr_meas), "V".to_owned()) // like the XDM 3 V diode range: 0.9711 V
+        } else if self.metermode == MeterMode::Cont
+            && self.curr_meas.is_finite()
+            && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
+        {
+            // like the XDM in continuity (1000 Ω range): "0000.2 Ω"
+            (format!("{:06.1}", self.curr_meas), unit)
         } else if !self.curr_meas.is_finite() {
             ("- - - -".to_owned(), String::new())
         } else {
