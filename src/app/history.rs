@@ -44,13 +44,14 @@ impl Mark {
     pub fn is_short(&self) -> bool {
         self.is_diode() && !self.is_ol() && self.value.abs() < 0.05
     }
-    /// Text for tables: Diode in mV, OL for overload, else what was shown.
+    /// Text for tables: Diode like the meter (0.9711 V), OL for overload,
+    /// else what was shown.
     pub fn display(&self) -> String {
         if self.is_ol() {
             return "OL".to_owned();
         }
         if self.is_diode() {
-            return format!("{:.0} mV", self.value * 1000.0);
+            return format!("{} V", super::dib::meter_style(self.value, 1, 4));
         }
         if self.shown.is_empty() {
             format!("{} {}", self.value, self.unit)
@@ -232,7 +233,7 @@ pub fn change_rows(rows: &mut Vec<super::store::Rec>, ts_raw: &str, change: &Cha
 /// the factor from that number to the stored value (kOhm → 1000).
 pub fn shown_parts(m: &Mark) -> (String, String, f64) {
     if m.is_diode() {
-        return (format!("{:.0}", m.value * 1000.0), "mV".into(), 1e-3);
+        return (super::dib::meter_style(m.value, 1, 4), "V".into(), 1.0);
     }
     if m.is_ol() {
         return (String::new(), m.unit.trim().to_owned(), 1.0);
@@ -458,7 +459,7 @@ mod tests {
         };
         assert_eq!(super::shown_parts(&ol).1, "Ohm");
         let (n, u, f) = super::shown_parts(&m(0.452, "0.452 V", "Diode"));
-        assert_eq!((n.as_str(), u.as_str(), f), ("452", "mV", 0.001));
+        assert_eq!((n.as_str(), u.as_str(), f), ("0.4520", "V", 1.0));
     }
 
     #[test]
@@ -534,7 +535,7 @@ mod tests {
 
     #[test]
     fn displays_values() {
-        assert_eq!(mark("a", "Indirect", 0.4521).display(), "452 mV");
+        assert_eq!(mark("a", "Indirect", 0.4521).display(), "0.4521 V");
         assert_eq!(mark("a", "Indirect", 9.9e37).display(), "OL");
         assert!(mark("a", "Indirect", 0.001).is_short());
     }

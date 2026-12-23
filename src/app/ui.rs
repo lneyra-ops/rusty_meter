@@ -861,107 +861,7 @@ impl super::MyApp {
                         }
                         if clicked || *connect_now {
                             *connect_now = false;
-                            self.got_reading = false;
-                            self.connection_state = super::ConnectionState::Connecting;
-                            self.connection_error = None;
-                            self.waiting_shown = false;
-
-                            match self.connection_type {
-                                super::ConnectionType::ScpiSerial => {
-                                    match mio_serial::new(&self.serial_port, self.baud_rate)
-                                        .open_native_async()
-                                    {
-                                        Ok(serial) => {
-                                            self.serial = Some(serial);
-                                            if let Some(ref mut serial) = self.serial {
-                                                let _ = serial.set_data_bits(DataBits::Eight);
-                                                let _ =
-                                                    serial.set_stop_bits(mio_serial::StopBits::One);
-                                                let _ = serial.set_parity(mio_serial::Parity::None);
-                                                self.connection_state =
-                                                    super::ConnectionState::Connected;
-                                                self.curr_meter = "OWON XDM1041".to_owned();
-                                                self.spawn_serial_task();
-                                            }
-                                        }
-                                        Err(e) => {
-                                            self.connection_state =
-                                                super::ConnectionState::Disconnected;
-                                            self.connection_error = Some(self.open_error_text(&e));
-                                            self.waiting_shown = false;
-                                        }
-                                    }
-                                }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                super::ConnectionType::VictorHid => {
-                                    if self.hid_device_path.is_empty() {
-                                        self.connection_state =
-                                            super::ConnectionState::Disconnected;
-                                        self.connection_error = Some(
-                                            crate::brand::tr(
-                                                "No Victor HID device selected",
-                                                "Ningún equipo Victor HID elegido",
-                                            )
-                                            .to_owned(),
-                                        );
-                                    } else {
-                                        self.connection_state = super::ConnectionState::Connected;
-                                        self.curr_meter = "Victor 86B/C/D".to_owned();
-                                        self.rangecmd = None;
-                                        self.spawn_hid_task();
-                                    }
-                                }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                super::ConnectionType::Victor86bcdSerial => {
-                                    match super::open_victor_8n1_serial(
-                                        &self.serial_port,
-                                        crate::victor_dm1107::VICTOR_86BCD_BAUD,
-                                    ) {
-                                        Ok(serial) => {
-                                            self.serial = Some(serial);
-                                            self.connection_state =
-                                                super::ConnectionState::Connected;
-                                            self.curr_meter = "Victor 86B/C/D (DM1107)".to_owned();
-                                            self.rangecmd = None;
-                                            self.spawn_victor_86bcd_serial_task();
-                                        }
-                                        Err(e) => {
-                                            self.connection_state =
-                                                super::ConnectionState::Disconnected;
-                                            self.connection_error = Some(crate::trf!(
-                                                "Failed to connect: {}",
-                                                "No se pudo conectar: {}",
-                                                e
-                                            ));
-                                        }
-                                    }
-                                }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                super::ConnectionType::Victor86eSerial => {
-                                    match super::open_victor_7o1_serial(
-                                        &self.serial_port,
-                                        crate::victor_es519xx::VICTOR_86E_BAUD,
-                                    ) {
-                                        Ok(serial) => {
-                                            self.serial = Some(serial);
-                                            self.connection_state =
-                                                super::ConnectionState::Connected;
-                                            self.curr_meter = "Victor 86E".to_owned();
-                                            self.rangecmd = None;
-                                            self.spawn_victor_86e_serial_task();
-                                        }
-                                        Err(e) => {
-                                            self.connection_state =
-                                                super::ConnectionState::Disconnected;
-                                            self.connection_error = Some(crate::trf!(
-                                                "Failed to connect: {}",
-                                                "No se pudo conectar: {}",
-                                                e
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
+                            self.start_connection();
                         }
                     }
                     super::ConnectionState::Connecting => {
@@ -1114,8 +1014,21 @@ impl super::MyApp {
         if self.connection_type != super::ConnectionType::Victor86bcdSerial {
             self.drain_serial(now);
         }
+        self.apply_connect_when_identified();
         self.drain_meter_updates();
         self.meter_health_tick(now);
+        // reconnect by itself while minimized too (cable back, meter on)
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.auto_connect
+            && !self.user_disconnected
+            && self.connection_state == super::ConnectionState::Disconnected
+            && now - self.auto_connect_last >= 2.0
+        {
+            self.auto_connect_last = now;
+            if self.auto_connect_ready() {
+                self.start_connection();
+            }
+        }
         // mode follows the meter while hidden too (recording waits for it)
         self.dib_push_trace(now);
         self.flush_cmd_backlog();
@@ -1128,6 +1041,120 @@ impl super::MyApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(
             std::cmp::min(self.graph_update_interval_ms, self.poll_interval_ms).max(50),
         ));
+    }
+
+    /// Open the meter's port and start its task (Connect button, auto-connect,
+    /// also while the window is hidden).
+    pub(super) fn start_connection(&mut self) {
+        self.got_reading = false;
+        self.connection_state = super::ConnectionState::Connecting;
+        self.connection_error = None;
+        self.waiting_shown = false;
+
+        match self.connection_type {
+            super::ConnectionType::ScpiSerial => {
+                match mio_serial::new(&self.serial_port, self.baud_rate).open_native_async() {
+                    Ok(serial) => {
+                        self.serial = Some(serial);
+                        if let Some(ref mut serial) = self.serial {
+                            let _ = serial.set_data_bits(DataBits::Eight);
+                            let _ = serial.set_stop_bits(mio_serial::StopBits::One);
+                            let _ = serial.set_parity(mio_serial::Parity::None);
+                            self.connection_state = super::ConnectionState::Connected;
+                            self.curr_meter = "OWON XDM1041".to_owned();
+                            self.spawn_serial_task();
+                        }
+                    }
+                    Err(e) => {
+                        self.connection_state = super::ConnectionState::Disconnected;
+                        self.connection_error = Some(self.open_error_text(&e));
+                        self.waiting_shown = false;
+                    }
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            super::ConnectionType::VictorHid => {
+                if self.hid_device_path.is_empty() {
+                    self.connection_state = super::ConnectionState::Disconnected;
+                    self.connection_error = Some(
+                        crate::brand::tr(
+                            "No Victor HID device selected",
+                            "Ningún equipo Victor HID elegido",
+                        )
+                        .to_owned(),
+                    );
+                } else {
+                    self.connection_state = super::ConnectionState::Connected;
+                    self.curr_meter = "Victor 86B/C/D".to_owned();
+                    self.rangecmd = None;
+                    self.spawn_hid_task();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            super::ConnectionType::Victor86bcdSerial => {
+                match super::open_victor_8n1_serial(
+                    &self.serial_port,
+                    crate::victor_dm1107::VICTOR_86BCD_BAUD,
+                ) {
+                    Ok(serial) => {
+                        self.serial = Some(serial);
+                        self.connection_state = super::ConnectionState::Connected;
+                        self.curr_meter = "Victor 86B/C/D (DM1107)".to_owned();
+                        self.rangecmd = None;
+                        self.spawn_victor_86bcd_serial_task();
+                    }
+                    Err(e) => {
+                        self.connection_state = super::ConnectionState::Disconnected;
+                        self.connection_error = Some(crate::trf!(
+                            "Failed to connect: {}",
+                            "No se pudo conectar: {}",
+                            e
+                        ));
+                    }
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            super::ConnectionType::Victor86eSerial => {
+                match super::open_victor_7o1_serial(
+                    &self.serial_port,
+                    crate::victor_es519xx::VICTOR_86E_BAUD,
+                ) {
+                    Ok(serial) => {
+                        self.serial = Some(serial);
+                        self.connection_state = super::ConnectionState::Connected;
+                        self.curr_meter = "Victor 86E".to_owned();
+                        self.rangecmd = None;
+                        self.spawn_victor_86e_serial_task();
+                    }
+                    Err(e) => {
+                        self.connection_state = super::ConnectionState::Disconnected;
+                        self.connection_error = Some(crate::trf!(
+                            "Failed to connect: {}",
+                            "No se pudo conectar: {}",
+                            e
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Once the meter answered *IDN?: its bootstrap (SYST:LOC) and the user's
+    /// connect macros. Also while hidden, after a reconnect there.
+    pub(super) fn apply_connect_when_identified(&mut self) {
+        // After *IDN? is stored on `device`, play dialect bootstrap then user connect macros.
+        if self.connection_type == super::ConnectionType::ScpiSerial
+            && self.connection_state == super::ConnectionState::Connected
+        {
+            let idn = self.device.lock().unwrap().clone();
+            if !idn.is_empty()
+                && crate::scpi_macro::looks_like_idn(&idn)
+                && self.applied_idn.as_deref() != Some(idn.as_str())
+            {
+                self.apply_connect_sequence(&idn);
+                self.applied_idn = Some(idn);
+            }
+        }
     }
 
     /// Meter lost (cable, power) and no-new-reading checks. Also runs while
@@ -1341,19 +1368,7 @@ impl super::MyApp {
         let now = ui.ctx().input(|i| i.time);
         self.meter_health_tick(now);
 
-        // After *IDN? is stored on `device`, play dialect bootstrap then user connect macros.
-        if self.connection_type == super::ConnectionType::ScpiSerial
-            && self.connection_state == super::ConnectionState::Connected
-        {
-            let idn = self.device.lock().unwrap().clone();
-            if !idn.is_empty()
-                && crate::scpi_macro::looks_like_idn(&idn)
-                && self.applied_idn.as_deref() != Some(idn.as_str())
-            {
-                self.apply_connect_sequence(&idn);
-                self.applied_idn = Some(idn);
-            }
-        }
+        self.apply_connect_when_identified();
 
         self.drain_meter_updates();
 

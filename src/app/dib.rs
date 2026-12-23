@@ -2294,7 +2294,7 @@ impl super::MyApp {
                                         if m.is_ol() {
                                             "OL".to_owned()
                                         } else {
-                                            format!("{:.0}", m.value * 1000.0)
+                                            meter_style(m.value, 1, 4)
                                         }
                                     })
                                     .unwrap_or("—".into())
@@ -2311,7 +2311,7 @@ impl super::MyApp {
                                             rr.center().y + if k == 0 { -8.0 } else { 8.0 },
                                         ),
                                         egui::Align2::RIGHT_CENTER,
-                                        format!("{tag} {v} mV"),
+                                        format!("{tag} {v} V"),
                                         FontId::monospace(12.0),
                                         Color32::WHITE,
                                     );
