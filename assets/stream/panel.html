@@ -4,51 +4,68 @@
 <meta charset="utf-8">
 <title>RailMeter stream panel</title>
 <style>
-@font-face{font-family:"M";font-weight:600;src:url("/f/m6.woff2") format("woff2")}
-@font-face{font-family:"M";font-weight:800;src:url("/f/m8.woff2") format("woff2")}
-@font-face{font-family:"J";font-weight:700;src:url("/f/j7.woff2") format("woff2")}
-@font-face{font-family:"J";font-weight:700;src:url("/f/jg7.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
-@font-face{font-family:"G";font-weight:600 800;src:url("/f/jg7.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
-html,body{margin:0;background:transparent;overflow:hidden}
-#p{box-sizing:border-box;padding:0 16px;background:rgba(14,16,20,.70);color:#fff;
-font-family:"M","G",system-ui,sans-serif;border-bottom:1px solid rgba(255,255,255,.22);
-text-shadow:0 1px 3px rgba(0,0,0,.75),0 0 8px rgba(0,0,0,.45)}
-.r{display:flex;align-items:baseline;gap:4px;white-space:nowrap}
-#val{font-family:"J",ui-monospace,monospace;font-weight:700;line-height:1;letter-spacing:-.02em;color:#7ee787}
-#p.off #val{color:#6b6e77}
-#unit{font-size:24px;font-weight:800;line-height:1;color:#e8eaed}
-#mode{font-weight:800;line-height:1;letter-spacing:.12em;white-space:nowrap}
-#lab{font-size:18px;font-weight:600;line-height:1;letter-spacing:.14em;color:#a3a6af}
-.m{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0}
-/* MAIN 448 x 84: one row */
-.main #p{width:448px;height:84px;display:flex;align-items:center;justify-content:space-between;gap:12px}
-.main #val{font-size:56px}
-.main #mode{font-size:24px}
-/* VERTICAL 324 x 90: mode on top, reading below */
-.vertical #p{width:324px;height:90px;display:flex;flex-direction:column-reverse;justify-content:center;gap:8px}
-.vertical #val{font-size:48px}
-.vertical #mode{font-size:20px}
-.vertical .m{align-items:flex-start}
-.vertical #lab{display:none}
+@font-face{font-family:"I";font-weight:800;src:url("/f/i8.woff2") format("woff2")}
+@font-face{font-family:"I";font-weight:800;src:url("/f/ig8.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
+@font-face{font-family:"I";font-weight:700;src:url("/f/i7.woff2") format("woff2")}
+@font-face{font-family:"I";font-weight:700;src:url("/f/ig7.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
+html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+#p{box-sizing:border-box;display:flex;align-items:center;background:rgba(12,14,18,.86);
+border-left:4px solid #a3141c;color:#fff;font-family:"I",system-ui,sans-serif}
+#val{flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;overflow:hidden;
+font-weight:800;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
+#p.off #val{color:rgba(255,255,255,.5)}
+.c{flex-shrink:0;display:flex;flex-direction:column;align-items:flex-start;justify-content:center}
+#unit{font-weight:800;line-height:1;white-space:nowrap}
+#mode{font-weight:800;line-height:1;letter-spacing:.06em;white-space:nowrap}
+/* MAIN 280 x 78 (1920x1080 canvas, right column) */
+.main #p{width:280px;height:78px;padding:0 10px;gap:8px}
+.main #val{height:50px;font-size:50px}
+.main .c{width:50px;gap:4px}.main #unit{height:20px;font-size:20px}.main #mode{font-size:14px}
+/* VERTICAL 511 x 142 (1080x1920 canvas, Bench/iPad) */
+.vertical #p{width:511px;height:142px;padding:0 16px;gap:12px;border-left-width:5px}
+.vertical #val{height:80px;font-size:80px}
+.vertical .c{width:103px;gap:7px}.vertical #unit{height:42px;font-size:42px}.vertical #mode{font-size:29px}
+/* COMPACT 312 x 87 (1080x1920 canvas, Schematics/Main Monitor) */
+.compact #p{width:312px;height:87px;padding:0 10px;gap:8px}
+.compact #val{height:58px;font-size:58px}
+.compact .c{width:54px;gap:4px}.compact #unit{height:22px;font-size:22px}.compact #mode{font-size:15px}
 </style>
 </head>
 <body>
 <div id="p" class="off">
-<div class="r"><div id="val">- - - -</div><div id="unit"></div></div>
-<div class="m"><div id="lab">MODE</div><div id="mode">&nbsp;</div></div>
+<div id="val">&#8211; &#8211; &#8211; &#8211;</div>
+<div class="c"><div id="unit"></div><div id="mode">&nbsp;</div></div>
 </div>
 <script>
 (function(){
 var q=/[?&]layout=([a-z]+)/i.exec(location.search);
-document.body.className=(q&&q[1].toLowerCase()==="vertical")?"vertical":"main";
+var lay=q?q[1].toLowerCase():"main";
+if(lay!=="vertical"&&lay!=="compact")lay="main";
+document.body.className=lay;
 var $=function(i){return document.getElementById(i)};
 var p=$("p"),val=$("val"),unit=$("unit"),mode=$("mode");
+var base=parseFloat(getComputedStyle(val).fontSize);
+var DASH="\u2013 \u2013 \u2013 \u2013";
+// "+04.1032" -> "4.1032", "-0001.2" -> "\u22121.2"; OL stays OL
+function tidy(v){
+  var m=/^([+-]?)0*(\d.*)$/.exec(v);
+  if(!m)return v;
+  return (m[1]==="-"?"\u2212":"")+m[2];
+}
+function fit(){
+  // shrink only a reading too wide for the box; the row keeps its height
+  var fs=base;val.style.fontSize=fs+"px";
+  while(val.scrollWidth>val.clientWidth&&fs>12){fs-=1;val.style.fontSize=fs+"px"}
+}
+var last="";
 function show(d){
   var live=!!(d&&d.connected&&d.value);
+  var v=live?d.value:DASH,u=live?(d.unit||""):"",md=(d&&d.mode)||"\u00a0";
+  if(live&&/^OL$/i.test(v)){v="OL";if(!u)u=md==="DIODE"?"V":(/OHM|CONT|4W/.test(md)?"\u03a9":"")}
+  else if(live)v=tidy(v);
   p.className=live?"":"off";
-  val.textContent=live?d.value:"- - - -";
-  unit.textContent=live?(d.unit||""):"";
-  mode.textContent=(d&&d.mode)||"\u00a0";
+  var key=v+"|"+u+"|"+md;if(key===last)return;last=key;
+  val.textContent=v;unit.textContent=u;mode.textContent=md;fit();
 }
 var busy=false,fails=0;
 function tick(){
@@ -56,6 +73,7 @@ function tick(){
   fetch("/data",{cache:"no-store"}).then(function(r){return r.json()}).then(function(d){fails=0;show(d)})
   .catch(function(){if(++fails>5)show(null)}).then(function(){busy=false});
 }
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){last="";});
 tick();setInterval(tick,150);
 })();
 </script>

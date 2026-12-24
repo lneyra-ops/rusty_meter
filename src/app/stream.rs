@@ -13,11 +13,11 @@ use tokio::sync::oneshot;
 pub const DEFAULT_PORT: u16 = 8765;
 
 const PAGE: &str = include_str!("../../assets/stream/panel.html");
-const FONT_M6: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-600-normal.woff2");
-const FONT_M8: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-800-normal.woff2");
-const FONT_J7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-latin-700-normal.woff2");
-/// Greek letters (Ω, μ): Montserrat has none, so they come from JetBrains Mono.
-const FONT_JG7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-greek-700-normal.woff2");
+const FONT_I7: &[u8] = include_bytes!("../../assets/stream/inter-latin-700-normal.woff2");
+const FONT_I8: &[u8] = include_bytes!("../../assets/stream/inter-latin-800-normal.woff2");
+/// Greek letters (Ω, μ) for the same font.
+const FONT_IG7: &[u8] = include_bytes!("../../assets/stream/inter-greek-700-normal.woff2");
+const FONT_IG8: &[u8] = include_bytes!("../../assets/stream/inter-greek-800-normal.woff2");
 
 /// What the page shows right now.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -86,10 +86,10 @@ fn respond(request_line: &str, snap: &Snap) -> Reply {
             serde_json::to_vec(snap).unwrap_or_else(|_| b"{}".to_vec()),
         ),
         "/favicon.ico" => reply("204 No Content", "image/x-icon", FONT, Vec::new()),
-        "/f/m6.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M6.to_vec()),
-        "/f/m8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M8.to_vec()),
-        "/f/j7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_J7.to_vec()),
-        "/f/jg7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_JG7.to_vec()),
+        "/f/i7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_I7.to_vec()),
+        "/f/i8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_I8.to_vec()),
+        "/f/ig7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_IG7.to_vec()),
+        "/f/ig8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_IG8.to_vec()),
         _ => reply(
             "404 Not Found",
             "text/plain",
@@ -395,10 +395,12 @@ impl super::MyApp {
             }
         });
         ui.label(tr(
-            "In OBS: add a Browser source and paste the address. Main stream: Width 448, \
-             Height 84. Vertical stream: add ?layout=vertical to the address, Width 324, Height 90.",
-            "En OBS: agrega una fuente Navegador y pega la dirección. Transmisión principal: \
-             Ancho 448, Alto 84. Vertical: agrega ?layout=vertical a la dirección, Ancho 324, Alto 90.",
+            "In OBS: add a Browser source and paste the address. Main stream: Width 280, \
+             Height 78. Vertical stream: add ?layout=vertical, Width 511, Height 142. \
+             Compact (vertical Schematics/Main Monitor): add ?layout=compact, Width 312, Height 87.",
+            "En OBS: agrega una fuente Navegador y pega la dirección. Principal: Ancho 280, \
+             Alto 78. Vertical: agrega ?layout=vertical, Ancho 511, Alto 142. \
+             Compacto: agrega ?layout=compact, Ancho 312, Alto 87.",
         ));
     }
 }
@@ -427,14 +429,18 @@ mod tests {
         };
         let (st, page) = body("GET / HTTP/1.1", &snap);
         assert_eq!(st, "200 OK");
-        assert!(page.contains("layout=") && page.contains(".vertical #p"));
+        assert!(
+            page.contains("layout=")
+                && page.contains(".vertical #p")
+                && page.contains(".compact #p")
+        );
         let (st, data) = body("GET /data?x=1 HTTP/1.1", &snap);
         assert_eq!(st, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&data).unwrap();
         assert_eq!(v["value"], "03.3012");
         assert_eq!(v["last"][0][1], "VDC");
         assert_eq!(
-            respond("GET /f/j7.woff2 HTTP/1.1", &snap).ctype,
+            respond("GET /f/i8.woff2 HTTP/1.1", &snap).ctype,
             "font/woff2"
         );
     }
@@ -535,9 +541,16 @@ mod tests {
 
     #[test]
     fn greek_font_is_served() {
-        let r = respond("GET /f/jg7.woff2 HTTP/1.1", &Snap::default());
-        assert_eq!((r.status, r.ctype), ("200 OK", "font/woff2"));
-        assert!(!r.body.is_empty());
+        for f in ["i7", "i8", "ig7", "ig8"] {
+            let r = respond(&format!("GET /f/{f}.woff2 HTTP/1.1"), &Snap::default());
+            assert_eq!((r.status, r.ctype), ("200 OK", "font/woff2"), "{f}");
+            assert!(!r.body.is_empty());
+        }
+        // the old fonts are gone
+        assert_eq!(
+            respond("GET /f/m8.woff2 HTTP/1.1", &Snap::default()).status,
+            "404 Not Found"
+        );
     }
 
     #[test]
