@@ -10,7 +10,6 @@ use std::{
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily};
 use egui_dock::DockState;
-use mio::{Events, Poll};
 use mio_serial::{SerialPortInfo, SerialStream};
 use tokio::sync::{mpsc, oneshot};
 
@@ -296,10 +295,6 @@ pub struct MyApp {
     #[serde(skip)]
     curr_unit: String,
     #[serde(skip)]
-    issue_new_write: bool,
-    #[serde(skip)]
-    readbuf: [u8; 1024],
-    #[serde(skip)]
     portlist: VecDeque<String>,
     #[cfg(not(target_arch = "wasm32"))]
     #[serde(skip)]
@@ -312,10 +307,6 @@ pub struct MyApp {
     psu_power_trace: VecDeque<f64>,
     #[serde(skip)]
     hist_values: VecDeque<f64>, // Buffer for histogram data
-    #[serde(skip)]
-    poll: Poll,
-    #[serde(skip)]
-    events: Events,
     #[serde(skip)]
     serial: Option<SerialStream>,
     #[serde(skip)]
@@ -429,8 +420,6 @@ pub struct MyApp {
     /// Commands waiting because the meter queue was full; sent in order.
     #[serde(skip)]
     cmd_backlog: VecDeque<String>,
-    #[serde(skip)]
-    meas_count: u32, // Track measurement cycles for periodic FUNC? polling
     /// UI time (s) of the last reading from the meter. Used to stop showing
     /// and saving a frozen value when readings stop arriving.
     #[serde(skip)]
@@ -611,8 +600,6 @@ impl Default for MyApp {
             confstring: "".to_owned(),
             curr_meas: f64::NAN,
             curr_unit: "VDC".to_owned(),
-            issue_new_write: false,
-            readbuf: [0u8; 1024],
             portlist: VecDeque::with_capacity(11),
             #[cfg(not(target_arch = "wasm32"))]
             hid_devicelist: VecDeque::with_capacity(4),
@@ -620,8 +607,6 @@ impl Default for MyApp {
             psu_curr_trace: VecDeque::with_capacity(MEM_DEPTH_DEFAULT + 1),
             psu_power_trace: VecDeque::with_capacity(MEM_DEPTH_DEFAULT + 1),
             hist_values: VecDeque::with_capacity(MEM_DEPTH_DEFAULT + 1), // Initialize histogram buffer
-            poll: Poll::new().unwrap(),
-            events: Events::with_capacity(1),
             serial: None,
             device: Arc::new(Mutex::new("".to_owned())), // Initialize as shared
             ports: vec![],
@@ -731,7 +716,6 @@ impl Default for MyApp {
             got_reading: false,
             reconnect_pending: false,
             cmd_backlog: VecDeque::new(),
-            meas_count: 0,         // Initialize measurement counter
             last_record_time: 0.0, // Initialize last recording time
             graph_config: graph::GraphConfig::default(), // Default graph config
             job: job::JobSettings::default(),
@@ -1330,8 +1314,9 @@ impl MyApp {
         }
     }
 
-    /// Re-read the list of serial ports (a meter plugged in after start-up).
-    /// Auto-connect: is the remembered meter there to connect to?
+    /// Auto-connect: is the remembered meter there to connect to? Re-reads
+    /// the port list (a meter plugged in after start-up) and follows a meter
+    /// that moved to another port.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn auto_connect_ready(&mut self) -> bool {
         if self.connection_type == ConnectionType::VictorHid {
@@ -1352,19 +1337,8 @@ impl MyApp {
             .any(|p| p.eq_ignore_ascii_case(self.serial_port.trim()));
         // Follow the meter by its USB id: also when its old COM number now
         // belongs to another device.
-        {
-            if let Some(new_port) = self.moved_meter_port() {
-                log::info!("meter moved {} -> {new_port}", self.serial_port.trim());
-                self.dib.toast_pending = Some(crate::trf!(
-                    "Meter moved to {} – connecting there",
-                    "El medidor pasó a {} – conectando ahí",
-                    new_port
-                ));
-                self.serial_port = new_port;
-                self.connection_error = None;
-                self.waiting_shown = false;
-                here = true;
-            }
+        if self.follow_moved_meter() {
+            here = true;
         }
         // Keep a real "could not open" reason on screen; only replace our own
         // waiting text (or nothing).
@@ -1465,6 +1439,24 @@ impl MyApp {
         }
     }
 
+    /// The meter got a new COM number (other USB socket): switch to it.
+    /// `true` when the port was changed. Ports must be refreshed first.
+    pub(super) fn follow_moved_meter(&mut self) -> bool {
+        let Some(new_port) = self.moved_meter_port() else {
+            return false;
+        };
+        log::info!("meter moved {} -> {new_port}", self.serial_port.trim());
+        self.dib.toast_pending = Some(crate::trf!(
+            "Meter moved to {} – connecting there",
+            "El medidor pasó a {} – conectando ahí",
+            new_port
+        ));
+        self.serial_port = new_port;
+        self.connection_error = None;
+        self.waiting_shown = false;
+        true
+    }
+
     /// The remembered meter is on another port now: that port's name.
     pub(super) fn moved_meter_port(&self) -> Option<String> {
         if self.meter_usb_id.is_empty() {
@@ -1560,7 +1552,6 @@ impl MyApp {
             self.clear_agent_trace();
             self.clear_agent_history();
         }
-        self.meas_count = 0; // Reset measurement counter
     }
 
     pub fn auto_scale_units(&self, mode: &MeterMode) -> bool {
@@ -1794,7 +1785,11 @@ mod usb_follow_tests {
         assert!(sent(&mut rx).is_empty(), "diode stays silent");
         a.adopt_mode(MeterMode::Vdc, None);
         a.beeper_policy(Some(false));
-        assert_eq!(sent(&mut rx), ["SYST:BEEP:STATe ON"], "given back after diode");
+        assert_eq!(
+            sent(&mut rx),
+            ["SYST:BEEP:STATe ON"],
+            "given back after diode"
+        );
         // a meter that ignores it: a few tries, then the meter's state is taken
         for _ in 0..10 {
             a.beeper_policy(Some(false));

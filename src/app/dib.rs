@@ -232,6 +232,19 @@ pub(super) fn meter_style(v: f64, int: usize, dec: usize) -> String {
     format!("{sign}{body}")
 }
 
+/// Diode reading like the XDM screen (3 V range): "0.9711".
+pub(super) fn diode_text(v: f64) -> String {
+    meter_style(v, 1, 4)
+}
+
+/// Continuity reading like the XDM screen (1000 Ω range): "0000.2".
+pub(super) fn cont_text(v: f64) -> String {
+    meter_style(v, 4, 1)
+}
+
+/// Diode readings under this many volts count as a short.
+pub(super) const DIODE_SHORT_V: f64 = 0.05;
+
 impl Default for DibUi {
     fn default() -> Self {
         Self {
@@ -1041,22 +1054,14 @@ impl super::MyApp {
     /// what the stream panel shows).
     pub(super) fn dib_lcd_text(&self) -> (String, String) {
         let (val, unit) = self.lcd_text();
-        let diode = self.dib_mode_label() == "Diode";
         // the OWON screen format; other meters keep their own digits
-        let owon = self.connection_type == super::ConnectionType::ScpiSerial;
-        if owon
-            && diode
+        let owon_reading = self.connection_type == super::ConnectionType::ScpiSerial
             && self.curr_meas.is_finite()
-            && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
-        {
-            (meter_style(self.curr_meas, 1, 4), "V".to_owned()) // like the XDM 3 V diode range: 0.9711 V
-        } else if owon
-            && self.metermode == MeterMode::Cont
-            && self.curr_meas.is_finite()
-            && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode)
-        {
-            // like the XDM in continuity (1000 Ω range): "0000.2 Ω"
-            (meter_style(self.curr_meas, 4, 1), unit)
+            && !crate::helpers::is_meter_overload(self.curr_meas, self.metermode);
+        if owon_reading && self.dib_mode_label() == "Diode" {
+            (diode_text(self.curr_meas), "V".to_owned())
+        } else if owon_reading && self.metermode == MeterMode::Cont {
+            (cont_text(self.curr_meas), unit)
         } else if !self.curr_meas.is_finite() {
             ("- - - -".to_owned(), String::new())
         } else {
@@ -1092,7 +1097,7 @@ impl super::MyApp {
             "Diode" if self.curr_meas.is_finite() => {
                 if crate::helpers::is_meter_overload(self.curr_meas, self.metermode) {
                     Some(("OL", DIM, Color32::from_gray(40)))
-                } else if self.curr_meas < 0.05 {
+                } else if self.curr_meas < DIODE_SHORT_V {
                     Some((
                         crate::brand::tr("SHORT", "CORTO"),
                         Color32::WHITE,
@@ -2274,7 +2279,7 @@ impl super::MyApp {
                                         if m.is_ol() {
                                             "OL".to_owned()
                                         } else {
-                                            meter_style(m.value, 1, 4)
+                                            format!("{} V", diode_text(m.value))
                                         }
                                     })
                                     .unwrap_or("—".into())
@@ -2291,7 +2296,7 @@ impl super::MyApp {
                                             rr.center().y + if k == 0 { -8.0 } else { 8.0 },
                                         ),
                                         egui::Align2::RIGHT_CENTER,
-                                        format!("{tag} {v} V"),
+                                        format!("{tag} {v}"),
                                         FontId::monospace(12.0),
                                         Color32::WHITE,
                                     );
@@ -2954,7 +2959,6 @@ impl super::MyApp {
         ui.add_space(4.0);
     }
 
-    /// The whole Dibary screen (called instead of the classic one).
     /// Window closing (any view, including the power-supply view): finish the
     /// job, mark a clean exit, and let the meter go (SYST:LOC / *RST) so its
     /// front panel isn't left locked.
@@ -3019,6 +3023,7 @@ impl super::MyApp {
         }
     }
 
+    /// The whole Dibary screen (every meter; a power supply gets the classic one).
     pub(super) fn show_dibary(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -4608,11 +4613,9 @@ impl super::MyApp {
         } else if value >= 1e9 {
             "OL".into()
         } else if m.is_diode() {
-            format!("{} V", meter_style(value, 1, 4))
+            format!("{} V", diode_text(value))
         } else if m.mode == "Cont" {
-            format!("{} {}", meter_style(value, 4, 1), b.unit)
-                .trim()
-                .to_owned()
+            format!("{} {}", cont_text(value), b.unit).trim().to_owned()
         } else {
             format!("{num_txt} {}", b.unit).trim().to_owned()
         };

@@ -69,7 +69,7 @@ struct Session {
     last_good: Instant,
     awaiting_meas: bool,
     meas_since: Option<Instant>,
-    /// `Some` = a GUI sync is in progress (status queries only).
+    /// `true` = a GUI sync is in progress (status queries only).
     in_status_cycle: bool,
     status: Option<StatusStep>,
     status_since: Option<Instant>,

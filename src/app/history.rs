@@ -42,7 +42,7 @@ impl Mark {
             || self.shown.trim() == "OL"
     }
     pub fn is_short(&self) -> bool {
-        self.is_diode() && !self.is_ol() && self.value.abs() < 0.05
+        self.is_diode() && !self.is_ol() && self.value.abs() < super::dib::DIODE_SHORT_V
     }
     /// Text for tables: Diode like the meter (0.9711 V), OL for overload,
     /// else what was shown.
@@ -51,7 +51,7 @@ impl Mark {
             return "OL".to_owned();
         }
         if self.is_diode() {
-            return format!("{} V", super::dib::meter_style(self.value, 1, 4));
+            return format!("{} V", super::dib::diode_text(self.value));
         }
         if self.shown.is_empty() {
             format!("{} {}", self.value, self.unit)
@@ -233,7 +233,7 @@ pub fn change_rows(rows: &mut Vec<super::store::Rec>, ts_raw: &str, change: &Cha
 /// the factor from that number to the stored value (kOhm → 1000).
 pub fn shown_parts(m: &Mark) -> (String, String, f64) {
     if m.is_diode() {
-        return (super::dib::meter_style(m.value, 1, 4), "V".into(), 1.0);
+        return (super::dib::diode_text(m.value), "V".into(), 1.0);
     }
     if m.is_ol() {
         return (String::new(), m.unit.trim().to_owned(), 1.0);
@@ -290,7 +290,8 @@ impl Pair {
     /// Direct ÷ Indirect.
     pub fn ratio(&self, marks: &[Mark]) -> Option<f64> {
         let (i, d) = (marks[self.ind?].value, marks[self.dir?].value);
-        (i > 0.05 && d > 0.0 && i.is_finite() && d.is_finite() && d < 1e9).then(|| d / i)
+        (i > super::dib::DIODE_SHORT_V && d > 0.0 && i.is_finite() && d.is_finite() && d < 1e9)
+            .then(|| d / i)
     }
 }
 

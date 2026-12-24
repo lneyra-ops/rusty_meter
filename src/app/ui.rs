@@ -696,11 +696,7 @@ impl super::MyApp {
     }
 
     /// Connection type, port and Connect/Disconnect (plus status line).
-    pub(super) fn show_connection_block(
-        &mut self,
-        ui: &mut egui::Ui,
-        compact: bool,
-    ) {
+    pub(super) fn show_connection_block(&mut self, ui: &mut egui::Ui, compact: bool) {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -837,16 +833,7 @@ impl super::MyApp {
                             // Meter got a new COM number: follow it.
                             if self.connection_type == super::ConnectionType::ScpiSerial {
                                 self.refresh_serial_ports();
-                                {
-                                    if let Some(p) = self.moved_meter_port() {
-                                        self.dib.toast_pending = Some(crate::trf!(
-                                            "Meter moved to {} – connecting there",
-                                            "El medidor pasó a {} – conectando ahí",
-                                            p
-                                        ));
-                                        self.serial_port = p;
-                                    }
-                                }
+                                self.follow_moved_meter();
                             }
                         }
                         if clicked {
@@ -956,7 +943,6 @@ impl super::MyApp {
         *last = Some(now);
     }
 
-    /// Called each time the UI needs repainting, which may be many times per second.
     /// Take the readings the meter task sent (only the newest counts).
     /// `now`: egui time, or the stand-in clock while the window is hidden.
     pub(super) fn drain_serial(&mut self, now: f64) {
