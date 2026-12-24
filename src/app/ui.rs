@@ -548,16 +548,7 @@ impl super::MyApp {
                     ))
                     .changed()
                 {
-                    self.beeper_enabled = beeper;
-                    self.cont_beep_tries = 0; // a click is a fresh try
-                    self.queue_scpi(
-                        if beeper {
-                            "SYST:BEEP:STATe ON\n"
-                        } else {
-                            "SYST:BEEP:STATe OFF\n"
-                        },
-                        true,
-                    );
+                    self.beeper_clicked(beeper);
                 }
                 self.show_cont_diod_threshold_sliders(ui, true);
             }
@@ -1144,7 +1135,11 @@ impl super::MyApp {
                 // port there but never a reading (meter switched off): keep
                 // trying quietly instead of "connected again / lost" every time
                 let answered = self.got_reading;
+                // lost in diode with the beeper muted: nothing can be sent now,
+                // so remember to give it back after the reconnect
+                let beep_owed = self.diode_muted && self.beeper_enabled;
                 self.disconnect();
+                self.diode_muted = beep_owed;
                 if !answered && self.auto_connect && !self.user_disconnected {
                     self.connection_error = Some(crate::trf!(
                         "No answer from the meter on {} – is it switched on? Still trying…",

@@ -1366,16 +1366,7 @@ impl super::MyApp {
                 });
             });
             if b_changed {
-                self.beeper_enabled = beeper;
-                self.cont_beep_tries = 0; // a click is a fresh try
-                self.queue_scpi(
-                    if beeper {
-                        "SYST:BEEP:STATe ON\n"
-                    } else {
-                        "SYST:BEEP:STATe OFF\n"
-                    },
-                    true,
-                );
+                self.beeper_clicked(beeper);
             }
             if s_changed {
                 self.set_auto_scale_units(self.metermode, auto_scale);
@@ -1400,16 +1391,7 @@ impl super::MyApp {
                 ))
                 .changed()
             {
-                self.beeper_enabled = beeper;
-                self.cont_beep_tries = 0; // a click is a fresh try
-                self.queue_scpi(
-                    if beeper {
-                        "SYST:BEEP:STATe ON\n"
-                    } else {
-                        "SYST:BEEP:STATe OFF\n"
-                    },
-                    true,
-                );
+                self.beeper_clicked(beeper);
             }
         }
         if let Some(on) = scale_set {
