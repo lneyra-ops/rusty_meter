@@ -1015,7 +1015,7 @@ impl super::MyApp {
     }
 
     /// Connection settings pop-over (from the chip).
-    pub(super) fn dib_connection_popup(&mut self, ctx: &egui::Context, connect_now: &mut bool) {
+    pub(super) fn dib_connection_popup(&mut self, ctx: &egui::Context) {
         if !self.dib.conn_pop {
             return;
         }
@@ -1027,11 +1027,9 @@ impl super::MyApp {
             .anchor(egui::Align2::RIGHT_TOP, [-90.0, 60.0])
             .show(ctx, |ui| {
                 ui.set_min_width(420.0);
-                let mut cn = *connect_now;
                 ui.horizontal_wrapped(|ui| {
-                    self.show_connection_block(ui, &mut cn, true);
+                    self.show_connection_block(ui, true);
                 });
-                *connect_now = cn;
             });
         if !open {
             self.dib.conn_pop = false;
@@ -2860,7 +2858,7 @@ impl super::MyApp {
     }
 
     /// Global hotkeys: keep them registered and run the ones pressed.
-    fn dib_hotkeys(&mut self, ctx: &egui::Context, now: f64) {
+    pub(super) fn dib_hotkeys(&mut self, ctx: &egui::Context, now: f64) {
         if let Some(p) = super::hotkeys::sync(ctx, self.job.hotkeys_on, &self.job.hotkeys) {
             self.dib.hk_problems = p;
         }
@@ -3039,7 +3037,7 @@ impl super::MyApp {
         }
     }
 
-    pub(super) fn show_dibary(&mut self, ui: &mut egui::Ui, connect_now: &mut bool) {
+    pub(super) fn show_dibary(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.dib_init(&ctx);
@@ -3051,7 +3049,6 @@ impl super::MyApp {
             self.dib.settings_open = !self.dib.settings_open;
         }
         self.dib_handle_screenshot(&ctx, now);
-        self.dib_hotkeys(&ctx, now);
         let mini = self.job.mini;
 
         egui::Panel::top("job_header").show(ui, |ui| {
@@ -3099,16 +3096,7 @@ impl super::MyApp {
                 });
             }
         });
-        // Connect automatically: the connect code lives in the connection window,
-        // so open it for one frame to run it, then close it again.
-        let auto_connect = *connect_now && !self.dib.conn_pop;
-        if auto_connect {
-            self.dib.conn_pop = true;
-        }
-        self.dib_connection_popup(&ctx, connect_now);
-        if auto_connect {
-            self.dib.conn_pop = false;
-        }
+        self.dib_connection_popup(&ctx);
         self.dib_settings(&ctx, now);
         self.dib_history_window(&ctx, now);
         self.dib_edit_box(&ctx, now);

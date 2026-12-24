@@ -708,7 +708,6 @@ impl super::MyApp {
     pub(super) fn show_connection_block(
         &mut self,
         ui: &mut egui::Ui,
-        connect_now: &mut bool,
         compact: bool,
     ) {
         ui.vertical(|ui| {
@@ -859,8 +858,7 @@ impl super::MyApp {
                                 }
                             }
                         }
-                        if clicked || *connect_now {
-                            *connect_now = false;
+                        if clicked {
                             self.start_connection();
                         }
                     }
@@ -1011,29 +1009,7 @@ impl super::MyApp {
             Some((t, at)) => t + at.elapsed().as_secs_f64(),
             None => return,
         };
-        if self.connection_type != super::ConnectionType::Victor86bcdSerial {
-            self.drain_serial(now);
-        }
-        self.apply_connect_when_identified();
-        self.drain_meter_updates();
-        self.meter_health_tick(now);
-        // reconnect by itself while minimized too (cable back, meter on)
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.auto_connect
-            && !self.user_disconnected
-            && self.connection_state == super::ConnectionState::Disconnected
-            && now - self.auto_connect_last >= 2.0
-        {
-            self.auto_connect_last = now;
-            if self.auto_connect_ready() {
-                self.start_connection();
-            }
-        }
-        // mode follows the meter while hidden too (recording waits for it)
-        self.dib_push_trace(now);
-        self.flush_cmd_backlog();
-        self.job_record_tick(now);
-        self.stream_tick();
+        self.meter_tick(ctx, now);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.app_close_requested(ctx);
         }
@@ -1247,12 +1223,161 @@ impl super::MyApp {
         }
     }
 
+    /// Everything the app does with the meter once per frame. The one place
+    /// for it: `update()` (window shown) and `logic_hidden()` (minimized) both
+    /// call this, so the two can never drift apart. No drawing in here.
+    pub(super) fn meter_tick(&mut self, ctx: &egui::Context, now: f64) {
+        // 1. what the meter sent
+        #[cfg(not(target_arch = "wasm32"))]
+        let lcd_frames = self.connection_type == super::ConnectionType::Victor86bcdSerial;
+        #[cfg(target_arch = "wasm32")]
+        let lcd_frames = false;
+        if lcd_frames {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.drain_victor_86bcd(now);
+        } else {
+            self.drain_serial(now); // SCPI / Victor 86E / HID
+        }
+        self.apply_connect_when_identified();
+        self.drain_meter_updates();
+        self.drain_psu_updates();
+        self.meter_health_tick(now);
+
+        // 2. connection upkeep
+        if self.connection_state == super::ConnectionState::Connected && self.got_reading {
+            self.remember_meter_usb();
+            if self.reconnect_pending {
+                self.reconnect_pending = false;
+                self.dib.toast_pending = Some(
+                    crate::brand::tr("Meter connected again", "Medidor conectado otra vez")
+                        .to_owned(),
+                );
+            }
+        } else if self.connection_state != super::ConnectionState::Connected {
+            self.usb_id_checked = false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.auto_connect_tick(now);
+
+        // 3. graph, histogram and recording
+        if !self.scpi_is_psu {
+            self.dib_push_trace(now); // also follows a mode change (recording waits for it)
+            self.dib_auto_mark_tick(now);
+        }
+        let graph_interval = self.graph_update_interval_ms as f64 / 1000.0;
+        if now - self.last_graph_update >= graph_interval {
+            // Skip non-finite samples: histogram binning panics on Inf/NaN.
+            if self.curr_meas.is_finite() {
+                if !self.scpi_is_psu {
+                    self.values.push_back(self.curr_meas);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.observe_live_sample();
+                }
+                self.update_histogram(self.curr_meas);
+                self.trim_graph_traces();
+                if self.recording_active
+                    && matches!(self.recording_mode, super::RecordingMode::FixedInterval)
+                    && now - self.last_record_time >= self.recording_interval_ms as f64 / 1000.0
+                {
+                    self.record_measurement();
+                    self.last_record_time = now;
+                }
+            }
+            self.last_graph_update = now;
+        }
+        // Always-on job recording: one row per interval, written straight to the file.
+        self.job_record_tick(now);
+
+        // 4. out to the meter and to the helpers
+        self.flush_cmd_backlog();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.stream_tick();
+            if !self.scpi_is_psu {
+                self.dib_hotkeys(ctx, now);
+            }
+            self.poll_agent(ctx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+    }
+
+    /// Connect by itself: on start and whenever the meter's port is back
+    /// (plugged in, switched on, freed by a closing window). Tries every 2 s
+    /// until Disconnect is pressed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn auto_connect_tick(&mut self, now: f64) {
+        if self.auto_connect
+            && !self.user_disconnected
+            && self.connection_state == super::ConnectionState::Disconnected
+            && now - self.auto_connect_last >= 2.0
+        {
+            self.auto_connect_last = now;
+            if self.auto_connect_ready() {
+                self.start_connection();
+            }
+        }
+    }
+
+    /// Victor 86B/C/D serial: LCD text + mode from DM1107 frames (read-only,
+    /// no SCPI ranges).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_victor_86bcd(&mut self, now: f64) {
+        let Some(rx) = &mut self.victor_86bcd_rx else {
+            return;
+        };
+        loop {
+            let update = match rx.try_recv() {
+                Ok(u) => u,
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    self.meter_lost = true;
+                    break;
+                }
+            };
+            self.victor_lcd_display = update.display;
+            if let Some(v) = update.value {
+                self.curr_meas = v;
+                self.last_sample_time = now;
+                self.got_reading = true;
+            }
+            if update.mode != self.metermode {
+                self.metermode = update.mode;
+                self.curr_unit = update.unit;
+                self.values = VecDeque::new();
+                self.psu_curr_trace = VecDeque::new();
+                self.psu_power_trace = VecDeque::new();
+                self.hist_values = VecDeque::new();
+                self.rangecmd = None;
+                self.curr_range = 0;
+                if self.value_debug {
+                    println!("Updated metermode to: {:?}", update.mode);
+                }
+            } else if self.curr_unit != update.unit {
+                self.curr_unit = update.unit;
+            }
+        }
+    }
+
+    /// Every pending PSU update. Sample and Status touch different fields, so
+    /// both kinds are applied; within each kind only the last value remains.
+    fn drain_psu_updates(&mut self) {
+        let mut psu_updates = Vec::new();
+        if let Some(ref mut rx) = self.psu_rx {
+            while let Ok(update) = rx.try_recv() {
+                psu_updates.push(update);
+            }
+        }
+        for update in psu_updates {
+            self.apply_psu_update(update);
+        }
+    }
+
     pub fn update(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame_log();
         self.dib.logic_only = false;
         self.dib.clock_anchor = Some((ui.ctx().input(|i| i.time), std::time::Instant::now()));
         let is_web = cfg!(target_arch = "wasm32");
-        let mut connect_now = false;
 
         #[cfg(not(target_arch = "wasm32"))]
         self.ensure_agent_io();
@@ -1266,156 +1391,22 @@ impl super::MyApp {
             self.confstring = self
                 .ratecmd
                 .gen_scpi(self.ratecmd.get_opt(self.curr_rate).0);
-            if let Some(tx) = self.serial_tx.clone() {
-                let cmd = self.confstring.clone();
-                let value_debug = self.value_debug;
-                tokio::spawn(async move {
-                    if let Err(e) = tx.send(cmd).await {
-                        if value_debug {
-                            println!("Failed to queue initial rate command: {}", e);
-                        }
-                    }
-                });
-            }
             // Initialize dock state
             let tabs = vec![PlotTab::Graph, PlotTab::Histogram];
             self.plot_dock_state = DockState::new(tabs);
             self.is_init = true;
         }
-        // Connect automatically: on start and whenever the meter's port is back
-        // (plugged in, switched on, freed by a closing window). Tries every 2 s
-        // until Disconnect is pressed.
-        if self.connection_state == super::ConnectionState::Connected && self.got_reading {
-            self.remember_meter_usb();
-        } else if self.connection_state != super::ConnectionState::Connected {
-            self.usb_id_checked = false;
-        }
-        if self.reconnect_pending
-            && self.connection_state == super::ConnectionState::Connected
-            && self.got_reading
-        {
-            self.reconnect_pending = false;
-            self.dib.toast_pending = Some(
-                crate::brand::tr("Meter connected again", "Medidor conectado otra vez").to_owned(),
-            );
-        }
+        let current_time = ui.ctx().input(|i| i.time);
+        self.meter_tick(ui.ctx(), current_time);
         #[cfg(not(target_arch = "wasm32"))]
         if self.auto_connect
             && !self.user_disconnected
             && self.connection_state == super::ConnectionState::Disconnected
         {
-            let now = ui.ctx().input(|i| i.time);
-            if now - self.auto_connect_last >= 2.0 {
-                self.auto_connect_last = now;
-                connect_now = self.auto_connect_ready();
-            }
+            // keep frames coming so the next try is on time
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(1000));
         }
-
-        // Victor 86B/C/D serial: LCD text + mode from DM1107 frames (read-only, no SCPI ranges)
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.connection_type == super::ConnectionType::Victor86bcdSerial {
-            if let Some(rx) = &mut self.victor_86bcd_rx {
-                loop {
-                    let update = match rx.try_recv() {
-                        Ok(u) => u,
-                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                            self.meter_lost = true;
-                            break;
-                        }
-                    };
-                    self.victor_lcd_display = update.display;
-                    if let Some(v) = update.value {
-                        self.curr_meas = v;
-                        self.last_sample_time = ui.ctx().input(|i| i.time);
-                        self.got_reading = true;
-                    }
-                    if update.mode != self.metermode {
-                        self.metermode = update.mode;
-                        self.curr_unit = update.unit;
-                        self.values = VecDeque::new();
-                        self.psu_curr_trace = VecDeque::new();
-                        self.psu_power_trace = VecDeque::new();
-                        self.hist_values = VecDeque::new();
-                        self.rangecmd = None;
-                        self.curr_range = 0;
-                        if self.value_debug {
-                            println!("Updated metermode to: {:?}", update.mode);
-                        }
-                    } else if self.curr_unit != update.unit {
-                        self.curr_unit = update.unit;
-                    }
-                }
-            }
-        }
-
-        // SCPI / Victor 86E / HID — all use serial_rx for the live value
-        #[cfg(not(target_arch = "wasm32"))]
-        let poll_serial_rx = self.connection_type != super::ConnectionType::Victor86bcdSerial;
-        #[cfg(target_arch = "wasm32")]
-        let poll_serial_rx = true;
-
-        if poll_serial_rx {
-            let now = ui.ctx().input(|i| i.time);
-            self.drain_serial(now);
-        }
-        self.flush_cmd_backlog();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.stream_tick();
-
-        let now = ui.ctx().input(|i| i.time);
-        self.meter_health_tick(now);
-
-        self.apply_connect_when_identified();
-
-        self.drain_meter_updates();
-
-        // Drain every pending PSU update. Sample and Status touch different
-        // fields, so both kinds must be applied; within each kind only the last
-        // value remains (graph/histogram also read curr_meas once per frame).
-        let mut psu_updates = Vec::new();
-        if let Some(ref mut rx) = self.psu_rx {
-            while let Ok(update) = rx.try_recv() {
-                psu_updates.push(update);
-            }
-        }
-        for update in psu_updates {
-            self.apply_psu_update(update);
-        }
-
-        // Handle graph and histogram updates and recording based on the configured interval
-        let current_time = ui.ctx().input(|i| i.time); // Get current time in seconds
-        let graph_interval = self.graph_update_interval_ms as f64 / 1000.0; // Convert ms to seconds
-        if current_time - self.last_graph_update >= graph_interval {
-            // Skip non-finite samples — histogram binning panics on Inf/NaN.
-            if self.curr_meas.is_finite() {
-                if !self.scpi_is_psu {
-                    self.values.push_back(self.curr_meas);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.observe_live_sample();
-                }
-                self.update_histogram(self.curr_meas); // Update histogram with new measurement
-                self.trim_graph_traces();
-                // Record measurement for fixed interval mode
-                if self.recording_active
-                    && matches!(self.recording_mode, super::RecordingMode::FixedInterval)
-                    && current_time - self.last_record_time
-                        >= self.recording_interval_ms as f64 / 1000.0
-                {
-                    self.record_measurement();
-                    self.last_record_time = current_time;
-                }
-            }
-            self.last_graph_update = current_time;
-        }
-
-        // Always-on job recording: one row per interval, written straight to the file.
-        self.job_record_tick(current_time);
-
-        #[cfg(not(target_arch = "wasm32"))]
-        self.poll_agent(ui.ctx());
 
         #[cfg(not(target_arch = "wasm32"))]
         if ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -1426,9 +1417,7 @@ impl super::MyApp {
 
         // Dibary layout (everything except a power supply).
         if !self.scpi_is_psu {
-            self.dib_push_trace(current_time);
-            self.dib_auto_mark_tick(current_time);
-            self.show_dibary(ui, &mut connect_now);
+            self.show_dibary(ui);
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.show_profile_save_as(ui.ctx());
@@ -1502,7 +1491,7 @@ impl super::MyApp {
                 ui.heading(crate::brand::APP_NAME);
             }
 
-            self.show_connection_block(ui, &mut connect_now, false);
+            self.show_connection_block(ui, false);
 
             ui.separator();
 
