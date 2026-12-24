@@ -494,14 +494,7 @@ pub struct MyApp {
     #[serde(skip)]
     stream_retry: Option<std::time::Instant>,
     #[serde(skip)]
-    stream_snap: Arc<std::sync::RwLock<stream::Snap>>,
-    /// Marks from before this moment are not "last measurements" on stream.
-    #[serde(skip, default = "now_local")]
-    stream_since: chrono::NaiveDateTime,
-    #[serde(skip)]
-    stream_last_key: Option<(u64, usize)>,
-    #[serde(skip)]
-    stream_last: Vec<(String, String)>,
+    stream_snap: Arc<std::sync::RwLock<stream::Published>>,
     /// The last sample time the panel saw, and when (wall clock) it changed.
     #[serde(skip)]
     stream_seen_sample: f64,
@@ -572,10 +565,6 @@ fn default_agent_port() -> u16 {
 
 fn default_stream_port() -> u16 {
     stream::DEFAULT_PORT
-}
-
-fn now_local() -> chrono::NaiveDateTime {
-    chrono::Local::now().naive_local()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -760,9 +749,6 @@ impl Default for MyApp {
             stream_error: None,
             stream_retry: None,
             stream_snap: Arc::default(),
-            stream_since: now_local(),
-            stream_last_key: None,
-            stream_last: Vec::new(),
             stream_seen_sample: 0.0,
             stream_seen_at: None,
             #[cfg(not(target_arch = "wasm32"))]

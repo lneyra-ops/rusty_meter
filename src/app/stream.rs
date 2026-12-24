@@ -1,5 +1,5 @@
 //! Stream panel: a small read-only web page that OBS shows as a browser
-//! source (448 x 252, the size of one camera tile). It only ever answers
+//! source (layouts and sizes: see assets/stream/panel.html). It only ever answers
 //! GET requests with the page, its fonts and the current reading; nothing
 //! on it can change the meter or the app.
 
@@ -13,10 +13,8 @@ use tokio::sync::oneshot;
 pub const DEFAULT_PORT: u16 = 8765;
 
 const PAGE: &str = include_str!("../../assets/stream/panel.html");
-const FONT_I7: &[u8] = include_bytes!("../../assets/stream/inter-latin-700-normal.woff2");
 const FONT_I8: &[u8] = include_bytes!("../../assets/stream/inter-latin-800-normal.woff2");
 /// Greek letters (Ω, μ) for the same font.
-const FONT_IG7: &[u8] = include_bytes!("../../assets/stream/inter-greek-700-normal.woff2");
 const FONT_IG8: &[u8] = include_bytes!("../../assets/stream/inter-greek-800-normal.woff2");
 // Old layouts (448 x 84 and 324 x 90), kept until OBS is switched over.
 const FONT_M6: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-600-normal.woff2");
@@ -32,10 +30,32 @@ pub struct Snap {
     /// Empty = no reading (the page shows dashes).
     pub value: String,
     pub unit: String,
-    /// Newest first, at most three: (value, unit).
-    pub last: Vec<(String, String)>,
-    pub title: String,
-    pub label: String,
+}
+
+/// The app publishes no reading for this long (a blocked window, a file
+/// dialog): the page gets "no reading" instead of the last number.
+const PUBLISH_MAX_AGE: Duration = Duration::from_secs(3);
+
+/// What the app last published, and when.
+#[derive(Default)]
+pub struct Published {
+    snap: Snap,
+    at: Option<std::time::Instant>,
+}
+
+impl Published {
+    /// What to serve at `now`: the reading only while the app keeps publishing.
+    fn current(&self, now: std::time::Instant) -> Snap {
+        let mut snap = self.snap.clone();
+        let fresh = self
+            .at
+            .is_some_and(|t| now.saturating_duration_since(t) <= PUBLISH_MAX_AGE);
+        if !fresh {
+            snap.value.clear();
+            snap.unit.clear();
+        }
+        snap
+    }
 }
 
 /// A running panel server. Dropping it stops the server.
@@ -91,9 +111,7 @@ fn respond(request_line: &str, snap: &Snap) -> Reply {
             serde_json::to_vec(snap).unwrap_or_else(|_| b"{}".to_vec()),
         ),
         "/favicon.ico" => reply("204 No Content", "image/x-icon", FONT, Vec::new()),
-        "/f/i7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_I7.to_vec()),
         "/f/i8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_I8.to_vec()),
-        "/f/ig7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_IG7.to_vec()),
         "/f/ig8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_IG8.to_vec()),
         "/f/m6.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M6.to_vec()),
         "/f/m8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M8.to_vec()),
@@ -108,7 +126,7 @@ fn respond(request_line: &str, snap: &Snap) -> Reply {
     }
 }
 
-async fn handle(mut sock: TcpStream, snap: &Arc<RwLock<Snap>>) -> std::io::Result<()> {
+async fn handle(mut sock: TcpStream, snap: &Arc<RwLock<Published>>) -> std::io::Result<()> {
     // Only the request line matters; stop at the end of the headers or 4 KB.
     let mut buf = Vec::with_capacity(512);
     let mut chunk = [0u8; 512];
@@ -122,7 +140,10 @@ async fn handle(mut sock: TcpStream, snap: &Arc<RwLock<Snap>>) -> std::io::Resul
     let text = String::from_utf8_lossy(&buf);
     let line = text.lines().next().unwrap_or("");
     let r = {
-        let s = snap.read().map(|s| s.clone()).unwrap_or_default();
+        let s = snap
+            .read()
+            .map(|p| p.current(std::time::Instant::now()))
+            .unwrap_or_default();
         respond(line, &s)
     };
     let head = format!(
@@ -143,7 +164,7 @@ async fn handle(mut sock: TcpStream, snap: &Arc<RwLock<Snap>>) -> std::io::Resul
 
 /// Start serving. `lan` = also answer other computers on the network;
 /// otherwise this PC only.
-pub fn start(port: u16, lan: bool, snap: Arc<RwLock<Snap>>) -> Result<Server, String> {
+pub fn start(port: u16, lan: bool, snap: Arc<RwLock<Published>>) -> Result<Server, String> {
     let ip = if lan { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
     let std_listener = std::net::TcpListener::bind((std::net::Ipv4Addr::from(ip), port))
         .map_err(|e| e.to_string())?;
@@ -219,14 +240,6 @@ pub fn panel_mode(label: &str) -> String {
     }
 }
 
-/// "3.3012 VDC" -> ("3.3012", "VDC"); "OL" -> ("OL", "").
-pub fn split_value(text: &str) -> (String, String) {
-    match text.trim().rsplit_once(' ') {
-        Some((v, u)) if !v.trim().is_empty() => (v.trim().to_owned(), u.to_owned()),
-        _ => (text.trim().to_owned(), String::new()),
-    }
-}
-
 impl super::MyApp {
     /// The address to paste into OBS.
     pub(super) fn stream_address(&self) -> String {
@@ -290,18 +303,19 @@ impl super::MyApp {
             return;
         }
         let snap = self.stream_snap_now();
-        if let Ok(mut cur) = self.stream_snap.write()
-            && *cur != snap
-        {
-            *cur = snap;
+        if let Ok(mut cur) = self.stream_snap.write() {
+            if cur.snap != snap {
+                cur.snap = snap;
+            }
+            cur.at = Some(std::time::Instant::now());
         }
     }
 
     fn stream_snap_now(&mut self) -> Snap {
         let connected = self.connection_state == super::ConnectionState::Connected;
         // Never show an old number: a reading counts only while new samples
-        // keep arriving. Checked on the wall clock here because the app's own
-        // 3 s check does not run while the window is minimized.
+        // keep arriving. Checked on the wall clock, which also runs while the
+        // window is minimized.
         let now = std::time::Instant::now();
         if self.last_sample_time != self.stream_seen_sample {
             self.stream_seen_sample = self.last_sample_time;
@@ -318,32 +332,11 @@ impl super::MyApp {
         } else {
             (String::new(), String::new())
         };
-        // last measurements: marks made since the app started, newest first
-        let key = (self.dib.marks_gen, self.dib.marks.len());
-        if self.stream_last_key != Some(key) {
-            self.stream_last_key = Some(key);
-            let since = self.stream_since;
-            let mut recent: Vec<&super::history::Mark> = self
-                .dib
-                .marks
-                .iter()
-                .filter(|m| m.ts.is_some_and(|t| t >= since))
-                .collect();
-            recent.sort_by_key(|m| std::cmp::Reverse(m.ts));
-            self.stream_last = recent
-                .into_iter()
-                .take(3)
-                .map(|m| split_value(&m.display()))
-                .collect();
-        }
         Snap {
             connected,
             mode: panel_mode(&self.dib_mode_label()),
             value,
             unit: meter_unit(&unit),
-            last: self.stream_last.clone(),
-            title: crate::brand::tr("MULTIMETER", "MULTÍMETRO").to_owned(),
-            label: crate::brand::tr("LAST MEASUREMENTS", "ÚLTIMAS MEDICIONES").to_owned(),
         }
     }
 
@@ -433,8 +426,6 @@ mod tests {
             mode: "VDC".into(),
             value: "03.3012".into(),
             unit: "VDC".into(),
-            last: vec![("3.8012".into(), "VDC".into())],
-            ..Default::default()
         };
         let (st, page) = body("GET / HTTP/1.1", &snap);
         assert_eq!(st, "200 OK");
@@ -447,11 +438,6 @@ mod tests {
         assert_eq!(st, "200 OK");
         let v: serde_json::Value = serde_json::from_str(&data).unwrap();
         assert_eq!(v["value"], "03.3012");
-        assert_eq!(v["last"][0][1], "VDC");
-        assert_eq!(
-            respond("GET /f/i8.woff2 HTTP/1.1", &snap).ctype,
-            "font/woff2"
-        );
     }
 
     #[test]
@@ -549,8 +535,8 @@ mod tests {
     }
 
     #[test]
-    fn greek_font_is_served() {
-        for f in ["i7", "i8", "ig7", "ig8", "m6", "m8", "j7", "jg7"] {
+    fn every_font_of_the_page_is_served() {
+        for f in ["i8", "ig8", "m6", "m8", "j7", "jg7"] {
             let r = respond(&format!("GET /f/{f}.woff2 HTTP/1.1"), &Snap::default());
             assert_eq!((r.status, r.ctype), ("200 OK", "font/woff2"), "{f}");
             assert!(!r.body.is_empty());
@@ -562,9 +548,21 @@ mod tests {
     }
 
     #[test]
-    fn marks_split_into_value_and_unit() {
-        assert_eq!(split_value("03.3012 VDC"), ("03.3012".into(), "VDC".into()));
-        assert_eq!(split_value("512 mV"), ("512".into(), "mV".into()));
-        assert_eq!(split_value("OL"), ("OL".into(), String::new()));
+    fn a_reading_the_app_stopped_publishing_is_not_served() {
+        let now = std::time::Instant::now();
+        let p = Published {
+            snap: Snap {
+                connected: true,
+                mode: "VDC".into(),
+                value: "4.1032".into(),
+                unit: "V".into(),
+            },
+            at: Some(now),
+        };
+        assert_eq!(p.current(now + Duration::from_secs(2)).value, "4.1032");
+        let old = p.current(now + Duration::from_secs(4));
+        assert_eq!((old.value.as_str(), old.unit.as_str()), ("", ""));
+        assert_eq!(old.mode, "VDC", "the mode label stays");
+        assert_eq!(Published::default().current(now).value, "");
     }
 }

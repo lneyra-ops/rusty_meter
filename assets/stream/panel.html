@@ -6,8 +6,6 @@
 <style>
 @font-face{font-family:"I";font-weight:800;src:url("/f/i8.woff2") format("woff2")}
 @font-face{font-family:"I";font-weight:800;src:url("/f/ig8.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
-@font-face{font-family:"I";font-weight:700;src:url("/f/i7.woff2") format("woff2")}
-@font-face{font-family:"I";font-weight:700;src:url("/f/ig7.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
 @font-face{font-family:"M";font-weight:600;src:url("/f/m6.woff2") format("woff2")}
 @font-face{font-family:"M";font-weight:800;src:url("/f/m8.woff2") format("woff2")}
 @font-face{font-family:"J";font-weight:700;src:url("/f/j7.woff2") format("woff2")}
@@ -74,28 +72,34 @@ text-shadow:0 1px 3px rgba(0,0,0,.75),0 0 8px rgba(0,0,0,.45)}
 (function(){
 var q=/[?&]layout=([a-z]+)/i.exec(location.search);
 var lay=q?q[1].toLowerCase():"";
-// New: ?layout=main | compact, and ?layout=vertical in a 511 x 142 box.
-// Old (until OBS is switched): no layout (448 x 84), and ?layout=vertical in the old 324 x 90 box.
-var cls;
-if(lay==="main"||lay==="compact")cls=lay;
-else if(lay==="vertical")cls=(window.innerWidth>=400||window.innerHeight>=120)?"vertical":"old-vertical";
-else cls="old-main";
-document.body.className=cls;
-var isNew=cls.indexOf("old")!==0;
 var $=function(i){return document.getElementById(i)};
 var DASH="\u2013 \u2013 \u2013 \u2013";
-var lastMode="\u00a0",last="";
-
 var nb=$("n"),nv=$("nv"),nu=$("nu"),nm=$("nm");
-var base=isNew?parseFloat(getComputedStyle(nv).fontSize):0;
+var ob=$("o"),ov=$("ov"),ou=$("ou"),om=$("om");
+var isNew=false,base=0,lastData=null,lastMode="\u00a0",lastKey="";
+
+// New: ?layout=main | compact, and ?layout=vertical in a 511 x 142 box.
+// Old (until OBS is switched): no layout (448 x 84), and ?layout=vertical in the old 324 x 90 box.
+function pick(){
+  var cls;
+  if(lay==="main"||lay==="compact")cls=lay;
+  else if(lay==="vertical")cls=(window.innerWidth>=400||window.innerHeight>=120)?"vertical":"old-vertical";
+  else cls="old-main";
+  if(document.body.className===cls)return;
+  document.body.className=cls;
+  isNew=cls.indexOf("old")!==0;
+  nv.style.fontSize="";
+  base=isNew?parseFloat(getComputedStyle(nv).fontSize):0;
+  lastKey="";show(lastData);
+}
 // stream panel only: "+04.1032" -> "4.1032", "-0001.2" -> "\u22121.2"; decimals as the meter sends
 function tidy(v){
   var m=/^([+-]?)0*(\d.*)$/.exec(v);
   if(!m)return v;
   return (m[1]==="-"?"\u2212":"")+m[2];
 }
+// shrink only a reading too wide for its box; the row keeps its height
 function fit(){
-  // shrink only a reading too wide for its box; the row keeps its height
   var fs=base;nv.style.fontSize=fs+"px";
   while(nv.scrollWidth>nv.clientWidth&&fs>12){fs-=1;nv.style.fontSize=fs+"px"}
 }
@@ -105,30 +109,40 @@ function showNew(d,live){
   else if(live&&md==="CONT")v=v.replace(/^\+/,"").replace(/^-/,"\u2212"); // continuity keeps the meter's leading zeros (0000.2)
   else if(live)v=tidy(v);
   nb.className=live?"":"off";
-  var key=v+"|"+u+"|"+md;if(key===last)return;last=key;
+  var key=v+"|"+u+"|"+md;if(key===lastKey)return;lastKey=key;
   nv.textContent=v;nu.textContent=u;nm.textContent=md;fit();
 }
-
-var ob=$("o"),ov=$("ov"),ou=$("ou"),om=$("om");
 function showOld(d,live){
   ob.className=live?"":"off";
   ov.textContent=live?d.value:"- - - -";
   ou.textContent=live?(d.unit||""):"";
   om.textContent=(d&&d.mode)||"\u00a0";
 }
-
 function show(d){
+  lastData=d;
   var live=!!(d&&d.connected&&d.value);
   if(d&&d.mode)lastMode=d.mode; // mode label stays when the reading drops
   if(isNew)showNew(d,live);else showOld(d,live);
 }
+// the app answers in a few ms: an answer later than 1 s counts as none, and
+// a few of those in a row show "no reading" (never a stuck number)
 var busy=false,fails=0;
 function tick(){
   if(busy)return;busy=true;
-  fetch("/data",{cache:"no-store"}).then(function(r){return r.json()}).then(function(d){fails=0;show(d)})
-  .catch(function(){if(++fails>5)show(null)}).then(function(){busy=false});
+  var ac=window.AbortController?new AbortController():null;
+  var timer=setTimeout(function(){if(ac)ac.abort()},1000);
+  fetch("/data",{cache:"no-store",signal:ac?ac.signal:undefined})
+  .then(function(r){return r.json()}).then(function(d){fails=0;show(d)})
+  .catch(function(){if(++fails>5)show(null)})
+  .then(function(){clearTimeout(timer);busy=false});
 }
-if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){last="";});
+function refit(){if(isNew){lastKey="";show(lastData)}}
+pick();
+window.addEventListener("resize",pick);
+if(document.fonts){
+  if(document.fonts.ready)document.fonts.ready.then(refit);
+  document.fonts.addEventListener&&document.fonts.addEventListener("loadingdone",refit);
+}
 tick();setInterval(tick,150);
 })();
 </script>
