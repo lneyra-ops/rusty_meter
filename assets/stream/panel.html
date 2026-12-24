@@ -102,6 +102,7 @@ function fit(){
 function showNew(d,live){
   var v=live?d.value:DASH,u=live?(d.unit||""):"",md=lastMode;
   if(live&&/^OL$/i.test(v)){v="OL";if(!u)u=md==="DIODE"?"V":(/OHM|CONT|4W/.test(md)?"\u03a9":"")}
+  else if(live&&md==="CONT")v=v.replace(/^\+/,"").replace(/^-/,"\u2212"); // continuity keeps the meter's leading zeros (0000.2)
   else if(live)v=tidy(v);
   nb.className=live?"":"off";
   var key=v+"|"+u+"|"+md;if(key===last)return;last=key;
