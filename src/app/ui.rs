@@ -1124,8 +1124,9 @@ impl super::MyApp {
                 // lost in diode with the beeper muted: nothing can be sent now,
                 // so remember to give it back after the reconnect
                 let beep_owed = self.diode_muted && self.beeper_enabled;
+                let lost_idn = self.applied_idn.clone();
                 self.disconnect();
-                self.diode_muted = beep_owed;
+                self.beep_owed_idn = if beep_owed { lost_idn } else { None };
                 if !answered && self.auto_connect && !self.user_disconnected {
                     self.connection_error = Some(crate::trf!(
                         "No answer from the meter on {} – is it switched on? Still trying…",
@@ -1274,6 +1275,11 @@ impl super::MyApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.stream_tick();
+            if self.stream_server.is_some() {
+                // the panel gets "no reading" when nothing is published for
+                // 3 s: keep frames coming even with slow graph/poll settings
+                ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+            }
             if !self.scpi_is_psu {
                 self.dib_hotkeys(ctx, now);
             }

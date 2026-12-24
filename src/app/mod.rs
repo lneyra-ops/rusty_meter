@@ -227,6 +227,10 @@ pub struct MyApp {
     /// The app turned the meter's beeper off because it is in diode mode.
     #[serde(skip)]
     diode_muted: bool,
+    /// The meter (its *IDN? answer) that was lost while muted in diode: its
+    /// beeper is given back when that same meter reconnects.
+    #[serde(skip)]
+    beep_owed_idn: Option<String>,
     /// Beeper commands the meter has not taken yet (see `beeper_command`)
     #[serde(skip)]
     beep_tries: u8,
@@ -670,6 +674,7 @@ impl Default for MyApp {
             beeper_enabled: true,         // Default to on, per meter spec
             diode_muted: false,
             beep_tries: 0,
+            beep_owed_idn: None,
             rst_on_disconnect: false, // leave the meter as it is
             cont_threshold: 50,       // Default continuity threshold: 50 ohms
             diod_threshold: 2.0,      // Default diode threshold: 2.0 volts (mid-range)
@@ -1170,6 +1175,8 @@ impl MyApp {
             self.clear_agent_trace();
         }
         self.beep_tries = 0;
+        // a restore is owed only to the very meter that was lost in diode
+        self.diode_muted = self.beep_owed_idn.take().as_deref() == Some(idn);
         self.curr_meter = range_table_meter(idn);
         self.rangecmd = RangeCmd::new(&self.curr_meter, self.metermode);
         self.curr_range = 0;
@@ -1226,9 +1233,11 @@ impl MyApp {
                 .gen_scpi(self.ratecmd.get_opt(self.curr_rate).0),
         );
         if self.metermode == MeterMode::Cont || self.metermode == MeterMode::Diod {
-            // diode never beeps, whatever is remembered for afterwards
-            let on = self.beeper_enabled && self.metermode != MeterMode::Diod;
-            lines.push(beep_scpi(on).to_owned());
+            // diode: no beeper line, the app keeps it silent by itself and a
+            // line here would overwrite what to give back afterwards
+            if self.metermode != MeterMode::Diod {
+                lines.push(beep_scpi(self.beeper_enabled).to_owned());
+            }
             if self.metermode == MeterMode::Cont {
                 lines.push(format!("CONT:THREshold {}\n", self.cont_threshold));
             } else {
@@ -1307,7 +1316,11 @@ impl MyApp {
         // Only the mode is sent, like pressing the mode key on the meter:
         // its beeper and thresholds stay as they are. Diode is the exception,
         // it must never beep (see beeper_policy).
-        if mode == MeterMode::Diod && self.beeper_enabled && !self.diode_muted {
+        if mode == MeterMode::Diod
+            && self.connection_state == ConnectionState::Connected
+            && self.beeper_enabled
+            && !self.diode_muted
+        {
             self.diode_muted = true;
             self.beep_tries = 1;
             self.queue_scpi(beep_scpi(false), true);
@@ -1799,6 +1812,32 @@ mod usb_follow_tests {
         // outside diode a click is sent right away
         a.beeper_clicked(true);
         assert_eq!(sent(&mut rx), ["SYST:BEEP:STATe ON"]);
+    }
+
+    #[test]
+    fn beeper_is_owed_only_to_the_meter_that_was_lost() {
+        const A: &str = "OWON,XDM1051,111,V3";
+        const B: &str = "OWON,XDM1051,222,V3";
+        let lost = || {
+            let mut a = app();
+            a.beeper_enabled = true;
+            a.beep_owed_idn = Some(A.to_owned()); // lost while muted in diode
+            a
+        };
+        let mut a = lost();
+        a.apply_connect_sequence(A);
+        assert!(
+            a.diode_muted && a.beep_owed_idn.is_none(),
+            "same meter: owed"
+        );
+        let mut b = lost();
+        b.apply_connect_sequence(B);
+        assert!(!b.diode_muted, "another meter: its beeper is left alone");
+        // picking Diode before a meter is connected must not guess a mute
+        let mut c = app();
+        c.beeper_enabled = true;
+        c.set_mode(MeterMode::Diod);
+        assert!(!c.diode_muted);
     }
 
     #[test]
