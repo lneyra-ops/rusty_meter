@@ -18,6 +18,11 @@ const FONT_I8: &[u8] = include_bytes!("../../assets/stream/inter-latin-800-norma
 /// Greek letters (Ω, μ) for the same font.
 const FONT_IG7: &[u8] = include_bytes!("../../assets/stream/inter-greek-700-normal.woff2");
 const FONT_IG8: &[u8] = include_bytes!("../../assets/stream/inter-greek-800-normal.woff2");
+// Old layouts (448 x 84 and 324 x 90), kept until OBS is switched over.
+const FONT_M6: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-600-normal.woff2");
+const FONT_M8: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-800-normal.woff2");
+const FONT_J7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-latin-700-normal.woff2");
+const FONT_JG7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-greek-700-normal.woff2");
 
 /// What the page shows right now.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -90,6 +95,10 @@ fn respond(request_line: &str, snap: &Snap) -> Reply {
         "/f/i8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_I8.to_vec()),
         "/f/ig7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_IG7.to_vec()),
         "/f/ig8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_IG8.to_vec()),
+        "/f/m6.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M6.to_vec()),
+        "/f/m8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M8.to_vec()),
+        "/f/j7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_J7.to_vec()),
+        "/f/jg7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_JG7.to_vec()),
         _ => reply(
             "404 Not Found",
             "text/plain",
@@ -395,12 +404,12 @@ impl super::MyApp {
             }
         });
         ui.label(tr(
-            "In OBS: add a Browser source and paste the address. Main stream: Width 280, \
-             Height 78. Vertical stream: add ?layout=vertical, Width 511, Height 142. \
-             Compact (vertical Schematics/Main Monitor): add ?layout=compact, Width 312, Height 87.",
-            "En OBS: agrega una fuente Navegador y pega la dirección. Principal: Ancho 280, \
-             Alto 78. Vertical: agrega ?layout=vertical, Ancho 511, Alto 142. \
-             Compacto: agrega ?layout=compact, Ancho 312, Alto 87.",
+            "In OBS: add a Browser source and paste the address. Main stream: add ?layout=main, \
+             Width 280, Height 78. Vertical: ?layout=vertical, Width 511, Height 142. \
+             Compact (vertical Schematics/Main Monitor): ?layout=compact, Width 312, Height 87.",
+            "En OBS: agrega una fuente Navegador y pega la dirección. Principal: ?layout=main, \
+             Ancho 280, Alto 78. Vertical: ?layout=vertical, Ancho 511, Alto 142. \
+             Compacto: ?layout=compact, Ancho 312, Alto 87.",
         ));
     }
 }
@@ -431,8 +440,8 @@ mod tests {
         assert_eq!(st, "200 OK");
         assert!(
             page.contains("layout=")
-                && page.contains(".vertical #p")
-                && page.contains(".compact #p")
+                && page.contains(".compact #n")
+                && page.contains(".old-main #o")
         );
         let (st, data) = body("GET /data?x=1 HTTP/1.1", &snap);
         assert_eq!(st, "200 OK");
@@ -541,14 +550,13 @@ mod tests {
 
     #[test]
     fn greek_font_is_served() {
-        for f in ["i7", "i8", "ig7", "ig8"] {
+        for f in ["i7", "i8", "ig7", "ig8", "m6", "m8", "j7", "jg7"] {
             let r = respond(&format!("GET /f/{f}.woff2 HTTP/1.1"), &Snap::default());
             assert_eq!((r.status, r.ctype), ("200 OK", "font/woff2"), "{f}");
             assert!(!r.body.is_empty());
         }
-        // the old fonts are gone
         assert_eq!(
-            respond("GET /f/m8.woff2 HTTP/1.1", &Snap::default()).status,
+            respond("GET /f/x.woff2 HTTP/1.1", &Snap::default()).status,
             "404 Not Found"
         );
     }
