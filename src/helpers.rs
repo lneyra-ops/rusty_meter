@@ -230,6 +230,30 @@ pub fn owon_text(
     Some((format!("{body:>10}"), unit))
 }
 
+/// DC readings like the XDM screen, for text not made by `owon_text`
+/// ("Units like the meter" off): "+" on a positive reading, no sign on a
+/// reading that shows as zero.
+pub fn dc_sign_like_meter(text: &str) -> String {
+    let t = text.trim();
+    let (neg, body) = match t.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let mantissa = body.split(['e', 'E']).next().unwrap_or(body);
+    let is_number = mantissa.chars().any(|c| c.is_ascii_digit())
+        && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.');
+    if !is_number {
+        return text.to_owned(); // OL, NaN, dashes
+    }
+    let zero = mantissa.chars().all(|c| c == '0' || c == '.');
+    let sign = match (zero, neg) {
+        (true, _) => "",
+        (false, true) => "-",
+        (false, false) => "+",
+    };
+    format!("{sign}{body}")
+}
+
 pub fn powered_by(ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -255,6 +279,17 @@ pub fn powered_by(ui: &mut egui::Ui) {
 mod tests {
     use super::*;
     use crate::multimeter::MeterMode;
+
+    #[test]
+    fn dc_sign_without_meter_units() {
+        assert_eq!(dc_sign_like_meter("  4.1032"), "+4.1032");
+        assert_eq!(dc_sign_like_meter("-4.1032"), "-4.1032");
+        assert_eq!(dc_sign_like_meter("-0.0000"), "0.0000");
+        assert_eq!(dc_sign_like_meter("0.000"), "0.000");
+        assert_eq!(dc_sign_like_meter("-4.000e-7"), "-4.000e-7");
+        assert_eq!(dc_sign_like_meter("OL"), "OL");
+        assert_eq!(dc_sign_like_meter("    NaN"), "    NaN");
+    }
 
     #[test]
     fn xdm1041_1e9_is_ol_only_in_ohms_family() {

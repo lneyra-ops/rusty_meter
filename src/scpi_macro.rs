@@ -363,7 +363,7 @@ pub fn ui_hint_from_command(cmd: &str) -> Option<ScpiUiHint> {
     parse_conf_hint(&compact)
 }
 
-/// UI slider limits for the threshold hints (see `show_cont_diod_threshold_sliders`).
+/// Limits for the threshold hints.
 const CONT_THRESHOLD_MAX: u32 = 1000;
 const DIOD_THRESHOLD_MAX: f32 = 3.0;
 

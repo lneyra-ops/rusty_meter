@@ -16,11 +16,6 @@ const PAGE: &str = include_str!("../../assets/stream/panel.html");
 const FONT_I8: &[u8] = include_bytes!("../../assets/stream/inter-latin-800-normal.woff2");
 /// Greek letters (Ω, μ) for the same font.
 const FONT_IG8: &[u8] = include_bytes!("../../assets/stream/inter-greek-800-normal.woff2");
-// Old layouts (448 x 84 and 324 x 90), kept until OBS is switched over.
-const FONT_M6: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-600-normal.woff2");
-const FONT_M8: &[u8] = include_bytes!("../../assets/stream/montserrat-latin-800-normal.woff2");
-const FONT_J7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-latin-700-normal.woff2");
-const FONT_JG7: &[u8] = include_bytes!("../../assets/stream/jetbrains-mono-greek-700-normal.woff2");
 
 /// What the page shows right now.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -113,10 +108,6 @@ fn respond(request_line: &str, snap: &Snap) -> Reply {
         "/favicon.ico" => reply("204 No Content", "image/x-icon", FONT, Vec::new()),
         "/f/i8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_I8.to_vec()),
         "/f/ig8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_IG8.to_vec()),
-        "/f/m6.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M6.to_vec()),
-        "/f/m8.woff2" => reply("200 OK", "font/woff2", FONT, FONT_M8.to_vec()),
-        "/f/j7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_J7.to_vec()),
-        "/f/jg7.woff2" => reply("200 OK", "font/woff2", FONT, FONT_JG7.to_vec()),
         _ => reply(
             "404 Not Found",
             "text/plain",
@@ -432,7 +423,7 @@ mod tests {
         assert!(
             page.contains("layout=")
                 && page.contains(".compact #n")
-                && page.contains(".old-main #o")
+                && page.contains(".vertical #n")
         );
         let (st, data) = body("GET /data?x=1 HTTP/1.1", &snap);
         assert_eq!(st, "200 OK");
@@ -536,7 +527,7 @@ mod tests {
 
     #[test]
     fn every_font_of_the_page_is_served() {
-        for f in ["i8", "ig8", "m6", "m8", "j7", "jg7"] {
+        for f in ["i8", "ig8"] {
             let r = respond(&format!("GET /f/{f}.woff2 HTTP/1.1"), &Snap::default());
             assert_eq!((r.status, r.ctype), ("200 OK", "font/woff2"), "{f}");
             assert!(!r.body.is_empty());

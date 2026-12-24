@@ -53,7 +53,7 @@ pub fn default_scale(mode: &str) -> usize {
 pub fn axis_unit(mode: &str, lo: f64, hi: f64) -> (&'static str, f64) {
     let m = lo.abs().max(hi.abs());
     match mode {
-        "Diode" => ("mV", 1000.0),
+        "Diode" => ("V", 1.0), // like the meter screen
         "VDC" if m < 1.0 => ("mV", 1000.0),
         "VDC" => ("V", 1.0),
         "Ohm" | "Cont" if m >= 1000.0 => ("kΩ", 0.001),
@@ -590,10 +590,10 @@ impl GraphState {
                 let s = crate::trf!(
                     "Δ {}  ·  {}  ·  low {}  ·  high {}",
                     "Δ {}  ·  {}  ·  mín {}  ·  máx {}",
-                    fmt_val((last - first) * k, unit),
+                    fmt_val((last - first) * k, unit, mode),
                     fmt_ago(b - a),
-                    fmt_val(mn * k, unit),
-                    fmt_val(mx * k, unit)
+                    fmt_val(mn * k, unit, mode),
+                    fmt_val(mx * k, unit, mode)
                 );
                 let pos = Pos2::new(
                     r.center()
@@ -626,7 +626,7 @@ impl GraphState {
                         4.0,
                         Stroke::new(1.5, Color32::WHITE),
                     );
-                    let s = format!("{} · -{}", fmt_val(v * k, unit), fmt_ago(now - tt));
+                    let s = format!("{} · -{}", fmt_val(v * k, unit, mode), fmt_ago(now - tt));
                     let gal = painter.layout_no_wrap(s, FontId::monospace(14.0), Color32::WHITE);
                     let mut at = Pos2::new(x + 8.0, plot.top() + 40.0);
                     if at.x + gal.size().x > plot.right() {
@@ -686,9 +686,11 @@ fn fmt_axis(v: f64) -> String {
     }
 }
 
-pub fn fmt_val(v: f64, unit: &str) -> String {
+pub fn fmt_val(v: f64, unit: &str, mode: &str) -> String {
     let a = v.abs();
-    let n = if a >= 1000.0 {
+    let n = if mode == "Diode" {
+        format!("{v:.4}") // the meter's diode digits: 0.9711
+    } else if a >= 1000.0 {
         format!("{v:.0}")
     } else if a >= 100.0 {
         format!("{v:.1}")
@@ -723,7 +725,9 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(scale_label("Diode", (0.0, 1.0)), "0 – 1000 mV");
+        assert_eq!(scale_label("Diode", (0.0, 1.0)), "0 – 1 V");
+        assert_eq!(fmt_val(0.9711, "V", "Diode"), "0.9711 V");
+        assert_eq!(fmt_val(0.9711, "V", "VDC"), "0.971 V");
         assert_eq!(scale_label("VDC", (-1.0, 1.0)), "±1 V");
         assert_eq!(scale_label("Ohm", (0.0, 10_000.0)), "0 – 10 kΩ");
         assert_eq!(span_label(60.0), "1 min");

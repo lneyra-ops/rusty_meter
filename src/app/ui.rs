@@ -183,31 +183,6 @@ impl TabViewer for PlotTabViewer<'_> {
 }
 
 impl super::MyApp {
-    /// Local CONT/DIOD threshold sliders. When `send_to_meter` is true, changes are sent via SCPI.
-    fn show_cont_diod_threshold_sliders(&mut self, ui: &mut egui::Ui, send_to_meter: bool) {
-        if self.metermode == MeterMode::Cont {
-            let threshold_slider = ui.add(
-                egui::Slider::new(&mut self.cont_threshold, 0..=1000)
-                    .text(crate::brand::tr("Threshold (Ω)", "Umbral (Ω)"))
-                    .step_by(1.0)
-                    .clamping(SliderClamping::Always),
-            );
-            if send_to_meter && (threshold_slider.drag_stopped() || threshold_slider.lost_focus()) {
-                self.queue_scpi(format!("CONT:THREshold {}\n", self.cont_threshold), true);
-            }
-        } else if self.metermode == MeterMode::Diod {
-            let threshold_slider = ui.add(
-                egui::Slider::new(&mut self.diod_threshold, 0.0..=3.0)
-                    .text(crate::brand::tr("Threshold (V)", "Umbral (V)"))
-                    .step_by(0.1)
-                    .clamping(SliderClamping::Always),
-            );
-            if send_to_meter && (threshold_slider.drag_stopped() || threshold_slider.lost_focus()) {
-                self.queue_scpi(format!("DIOD:THREshold {}\n", self.diod_threshold), true);
-            }
-        }
-    }
-
     fn scpi_macros_on_main(&self) -> bool {
         self.connection_type == super::ConnectionType::ScpiSerial
             && self.connection_state == super::ConnectionState::Connected
@@ -490,95 +465,6 @@ impl super::MyApp {
         });
     }
 
-    /// Sampling rate, range, beeper and auto-scale controls.
-    pub(super) fn show_meter_options(&mut self, ui: &mut egui::Ui) {
-        if self.is_read_only() {
-            ui.label(
-                egui::RichText::new(crate::brand::tr(
-                    "Range controlled on device",
-                    "Rango controlado en el equipo",
-                ))
-                .italics(),
-            );
-            self.show_cont_diod_threshold_sliders(ui, false);
-        } else {
-            let ratebox = egui::ComboBox::from_label(crate::brand::tr("Sampling Rate", "Muestreo"))
-                .show_index(ui, &mut self.curr_rate, self.ratecmd.len(), |i| {
-                    self.ratecmd.get_opt(i).0
-                });
-            if ratebox.changed() {
-                self.confstring = self
-                    .ratecmd
-                    .gen_scpi(self.ratecmd.get_opt(self.curr_rate).0);
-                self.queue_scpi(self.confstring.clone(), true);
-                if self.value_debug {
-                    println!("Selected Rate changed: {}", self.confstring);
-                }
-            }
-            if let Some(rangecmd) = &self.rangecmd {
-                let rangebox = egui::ComboBox::from_label(crate::brand::tr("Range", "Rango"))
-                    .show_index(ui, &mut self.curr_range, rangecmd.len(), |i| {
-                        rangecmd.get_opt(i).0
-                    });
-                if rangebox.changed() {
-                    self.meter_auto_range = self.curr_range == 0;
-                    self.confstring = rangecmd.gen_scpi(rangecmd.get_opt(self.curr_range).0);
-                    self.queue_scpi(self.confstring.clone(), true);
-                    if self.value_debug {
-                        println!("Selected Range changed: {}", self.confstring);
-                    }
-                }
-            }
-            // Beeper + thresholds for SCPI CONT/DIOD
-            if self.metermode == MeterMode::Cont || self.metermode == MeterMode::Diod {
-                let mut beeper = self.beeper_enabled;
-                // continuity always beeps: locked while the meter's beeper is on
-                let cont = self.metermode == MeterMode::Cont && self.beeper_enabled;
-                if cont {
-                    beeper = true;
-                }
-                if ui
-                    .add_enabled(
-                        !cont,
-                        egui::Checkbox::new(&mut beeper, crate::brand::tr("Beeper", "Pitido")),
-                    )
-                    .on_disabled_hover_text(crate::brand::tr(
-                        "Always on in continuity",
-                        "Siempre activo en continuidad",
-                    ))
-                    .changed()
-                {
-                    self.beeper_clicked(beeper);
-                }
-                self.show_cont_diod_threshold_sliders(ui, true);
-            }
-        }
-
-        // SI-based meters (SCPI, 86E): same auto-scale control.
-        // LCD/HID Victors use fixed glass text / no magnitude auto-scale.
-        let show_auto_scale = match self.connection_type {
-            #[cfg(not(target_arch = "wasm32"))]
-            super::ConnectionType::Victor86bcdSerial | super::ConnectionType::VictorHid => false,
-            _ => true,
-        };
-        if show_auto_scale {
-            let mut auto_scale = self.auto_scale_units(&self.metermode);
-            if ui
-                .checkbox(
-                    &mut auto_scale,
-                    crate::brand::tr("Units like the meter", "Unidades como el medidor"),
-                )
-                .on_hover_text(crate::brand::tr(
-                    "Auto scale values and show prefixed units like mV/mΩ/kΩ",
-                    "Escalar valores automáticamente y mostrar unidades como mV/mΩ/kΩ",
-                ))
-                .changed()
-            {
-                self.set_auto_scale_units(self.metermode, auto_scale);
-            }
-        }
-    }
-
     /// Value and unit as the big display shows them.
     pub(super) fn lcd_text(&self) -> (String, String) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -647,8 +533,23 @@ impl super::MyApp {
                     } else {
                         None
                     };
+                let owon_sign = owon.is_none()
+                    && self.connection_type == super::ConnectionType::ScpiSerial
+                    && matches!(self.metermode, MeterMode::Vdc | MeterMode::Adc);
                 if let Some((text, unit)) = owon {
                     (text, unit)
+                } else if owon_sign {
+                    // "Units like the meter" off: still the meter's "+" on DC
+                    let (text, unit) = format_measurement(
+                        self.curr_meas,
+                        10,
+                        1_000_000.0,
+                        0.000001,
+                        &self.metermode,
+                        auto_scale,
+                        lcd_override,
+                    );
+                    (crate::helpers::dc_sign_like_meter(&text), unit)
                 } else if use_meter_unit {
                     // What the meter “sends” as unit for this range.
                     let scaled =
@@ -1482,181 +1383,8 @@ impl super::MyApp {
 
             ui.separator();
 
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.value_debug
-                && self.connection_type == super::ConnectionType::Victor86bcdSerial
-                && self.connection_state == super::ConnectionState::Connected
-            {
-                let capture_frame = egui::Frame {
-                    inner_margin: 12.0.into(),
-                    outer_margin: egui::Margin::symmetric(24, 8),
-                    corner_radius: 5.0.into(),
-                    shadow: epaint::Shadow::NONE,
-                    fill: self.box_background_color,
-                    stroke: egui::Stroke::new(1.0, egui::Color32::DARK_GRAY),
-                };
-                capture_frame.show(ui, |ui| {
-                    self.show_victor_86bcd_capture_panel(ui);
-                });
-            }
-
-            if self.scpi_is_psu {
-                self.show_psu_panel(ui);
-            } else {
-                ui.horizontal(|ui| {
-                    // Determine if the background and shadow should be dark red based on mode and threshold
-                    let is_below_threshold = match self.metermode {
-                        MeterMode::Cont => {
-                            self.curr_meas.is_finite()
-                                && self.curr_meas <= self.cont_threshold as f64
-                        }
-                        MeterMode::Diod => {
-                            self.curr_meas.is_finite()
-                                && self.curr_meas <= self.diod_threshold as f64
-                        }
-                        _ => false,
-                    };
-                    let background_color = if is_below_threshold {
-                        egui::Color32::from_rgb(139, 0, 0) // Dark red for threshold condition
-                    } else {
-                        self.box_background_color // Use custom background color
-                    };
-                    let shadow_color = if is_below_threshold {
-                        // don't do this for now egui::Color32::from_rgba_unmultiplied(139, 0, 0, 180) // Dark red shadow with alpha
-                        egui::Color32::from_black_alpha(180) // Default black shadow
-                    } else {
-                        egui::Color32::from_black_alpha(180) // Default black shadow
-                    };
-
-                    let meter_frame = egui::Frame {
-                        inner_margin: 12.0.into(),
-                        outer_margin: 24.0.into(),
-                        corner_radius: 5.0.into(),
-                        shadow: epaint::Shadow {
-                            offset: [8, 12],
-                            blur: 16,
-                            spread: 0,
-                            color: shadow_color,
-                        },
-                        fill: background_color,
-                        stroke: egui::Stroke::new(1.0, egui::Color32::GRAY),
-                    };
-                    meter_frame.show(ui, |ui| {
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        ui.allocate_ui_with_layout(
-                            Vec2 { x: 400.0, y: 300.0 },
-                            egui::Layout::top_down(egui::Align::RIGHT).with_cross_justify(false),
-                            |ui| {
-                                let (formatted_value, display_unit) = self.lcd_text();
-                                ui.label(
-                                    egui::RichText::new(formatted_value)
-                                        .color(self.measurement_font_color)
-                                        .font(FontId {
-                                            size: 60.0,
-                                            family: FontFamily::Name("B612Mono-Bold".into()),
-                                        }),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!("{:>10}", display_unit))
-                                        .color(self.measurement_font_color)
-                                        .font(FontId {
-                                            size: 20.0,
-                                            family: FontFamily::Name("B612Mono-Bold".into()),
-                                        }),
-                                );
-                            },
-                        );
-                    });
-
-                    let control_frame = egui::Frame {
-                        inner_margin: 12.0.into(),
-                        outer_margin: 24.0.into(),
-                        corner_radius: 5.0.into(),
-                        shadow: epaint::Shadow {
-                            offset: [8, 12],
-                            blur: 16,
-                            spread: 0,
-                            color: egui::Color32::from_black_alpha(180),
-                        },
-                        fill: self.box_background_color,
-                        stroke: egui::Stroke::new(1.0, egui::Color32::GRAY),
-                    };
-                    control_frame.show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            if self.is_read_only() {
-                                ui.label(
-                                    egui::RichText::new(crate::brand::tr(
-                                        "Read only — change mode on the meter",
-                                        "Solo lectura — cambia el modo en el medidor",
-                                    ))
-                                    .italics(),
-                                );
-                            }
-                            let read_only = self.is_read_only();
-                            ui.add_enabled_ui(!read_only, |ui| {
-                                const ROWS: [&[MeterMode]; 3] = [
-                                    &[
-                                        MeterMode::Vdc,
-                                        MeterMode::Vac,
-                                        MeterMode::Adc,
-                                        MeterMode::Aac,
-                                    ],
-                                    &[
-                                        MeterMode::Res,
-                                        MeterMode::Cap,
-                                        MeterMode::Freq,
-                                        MeterMode::Per,
-                                        MeterMode::Duty,
-                                    ],
-                                    &[
-                                        MeterMode::Fres,
-                                        MeterMode::Diod,
-                                        MeterMode::Cont,
-                                        MeterMode::Temp,
-                                    ],
-                                ];
-                                for row in ROWS {
-                                    ui.horizontal(|ui| {
-                                        for &mode in row {
-                                            if !self.mode_visible_in_ui(mode) {
-                                                continue;
-                                            }
-                                            let btn = egui::Button::new(mode.button_label())
-                                                .selected(self.metermode == mode)
-                                                .min_size(MODE_BUTTON_SIZE);
-                                            if ui.add(btn).clicked() {
-                                                self.set_mode(mode);
-                                            }
-                                        }
-                                    });
-                                }
-                            }); // add_enabled_ui
-                            if self.scpi_macros_on_main() {
-                                self.show_macro_buttons(ui, true);
-                            }
-                        });
-                    });
-
-                    let options_frame = egui::Frame {
-                        inner_margin: 12.0.into(),
-                        outer_margin: 24.0.into(),
-                        corner_radius: 5.0.into(),
-                        shadow: epaint::Shadow {
-                            offset: [8, 12],
-                            blur: 16,
-                            spread: 0,
-                            color: egui::Color32::from_black_alpha(180),
-                        },
-                        fill: self.box_background_color,
-                        stroke: egui::Stroke::new(1.0, egui::Color32::GRAY),
-                    };
-                    options_frame.show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            self.show_meter_options(ui);
-                        });
-                    });
-                });
-            }
+            // only a power supply gets here (every meter uses the Dibary screen)
+            self.show_psu_panel(ui);
 
             ui.separator();
 

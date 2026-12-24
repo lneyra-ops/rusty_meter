@@ -6,18 +6,8 @@
 <style>
 @font-face{font-family:"I";font-weight:800;src:url("/f/i8.woff2") format("woff2")}
 @font-face{font-family:"I";font-weight:800;src:url("/f/ig8.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
-@font-face{font-family:"M";font-weight:600;src:url("/f/m6.woff2") format("woff2")}
-@font-face{font-family:"M";font-weight:800;src:url("/f/m8.woff2") format("woff2")}
-@font-face{font-family:"J";font-weight:700;src:url("/f/j7.woff2") format("woff2")}
-@font-face{font-family:"J";font-weight:700;src:url("/f/jg7.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
-@font-face{font-family:"G";font-weight:600 800;src:url("/f/jg7.woff2") format("woff2");unicode-range:U+0370-03FF,U+2126}
 html,body{margin:0;padding:0;background:transparent;overflow:hidden}
-#n,#o{display:none}
-body.main #n,body.vertical #n,body.compact #n{display:flex}
-body.old-main #o,body.old-vertical #o{display:flex}
-
-/* ---- new panel (24 Dec 2026) ---- */
-#n{box-sizing:border-box;align-items:center;background:rgba(12,14,18,.78);
+#n{box-sizing:border-box;display:flex;align-items:center;background:rgba(12,14,18,.78);
 border-left:4px solid #a3141c;color:#fff;font-family:"I",system-ui,sans-serif}
 #nv{flex:1;min-width:0;color:#7ee787;display:flex;align-items:center;justify-content:flex-start;overflow:hidden;
 font-weight:800;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -38,35 +28,12 @@ font-weight:800;line-height:1;font-variant-numeric:tabular-nums;white-space:nowr
 .compact #nv{height:58px;font-size:58px}
 .compact .nc{width:54px;gap:4px}.compact #nu{height:22px;font-size:22px}.compact #nm{font-size:15px}
 
-/* ---- old panel, kept until OBS is switched over ---- */
-#o{box-sizing:border-box;padding:0 16px;background:rgba(14,16,20,.70);color:#fff;
-font-family:"M","G",system-ui,sans-serif;border-bottom:1px solid rgba(255,255,255,.22);
-text-shadow:0 1px 3px rgba(0,0,0,.75),0 0 8px rgba(0,0,0,.45)}
-#o .r{display:flex;align-items:baseline;gap:4px;white-space:nowrap}
-#ov{font-family:"J",ui-monospace,monospace;font-weight:700;line-height:1;letter-spacing:-.02em;color:#7ee787}
-#o.off #ov{color:#6b6e77}
-#ou{font-size:24px;font-weight:800;line-height:1;color:#e8eaed}
-#om{font-weight:800;line-height:1;letter-spacing:.12em;white-space:nowrap}
-#ol{font-size:18px;font-weight:600;line-height:1;letter-spacing:.14em;color:#a3a6af}
-#o .m{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0}
-.old-main #o{width:448px;height:84px;align-items:center;justify-content:space-between;gap:12px}
-.old-main #ov{font-size:56px}
-.old-main #om{font-size:24px}
-.old-vertical #o{width:324px;height:90px;flex-direction:column-reverse;justify-content:center;gap:8px}
-.old-vertical #ov{font-size:48px}
-.old-vertical #om{font-size:20px}
-.old-vertical #o .m{align-items:flex-start}
-.old-vertical #ol{display:none}
 </style>
 </head>
 <body>
 <div id="n" class="off">
 <div id="nv">&#8211; &#8211; &#8211; &#8211;</div>
 <div class="nc"><div id="nu"></div><div id="nm">&nbsp;</div></div>
-</div>
-<div id="o" class="off">
-<div class="r"><div id="ov">- - - -</div><div id="ou"></div></div>
-<div class="m"><div id="ol">MODE</div><div id="om">&nbsp;</div></div>
 </div>
 <script>
 (function(){
@@ -75,24 +42,18 @@ var lay=q?q[1].toLowerCase():"";
 var $=function(i){return document.getElementById(i)};
 var DASH="\u2013 \u2013 \u2013 \u2013";
 var nb=$("n"),nv=$("nv"),nu=$("nu"),nm=$("nm");
-var ob=$("o"),ov=$("ov"),ou=$("ou"),om=$("om");
-var isNew=false,base=0,lastData=null,lastMode="\u00a0",lastKey="";
+var base=0,lastData=null,lastMode="\u00a0",lastKey="";
 
-// New: ?layout=main | compact, and ?layout=vertical in a 511 x 142 box.
-// Old (until OBS is switched): no layout (448 x 84), and ?layout=vertical in the old 324 x 90 box.
+// ?layout=main (280 x 78, also the default) | vertical (511 x 142) | compact (312 x 87)
 function pick(){
-  var cls;
-  if(lay==="main"||lay==="compact")cls=lay;
-  else if(lay==="vertical")cls=(window.innerWidth>=400||window.innerHeight>=120)?"vertical":"old-vertical";
-  else cls="old-main";
+  var cls=(lay==="vertical"||lay==="compact")?lay:"main";
   if(document.body.className===cls)return;
   document.body.className=cls;
-  isNew=cls.indexOf("old")!==0;
   nv.style.fontSize="";
-  base=isNew?parseFloat(getComputedStyle(nv).fontSize):0;
+  base=parseFloat(getComputedStyle(nv).fontSize);
   lastKey="";show(lastData);
 }
-// stream panel only: "+04.1032" -> "4.1032", "-0001.2" -> "\u22121.2"; decimals as the meter sends
+// on stream: "+04.1032" -> "4.1032", "-0001.2" -> "\u22121.2"; decimals as the meter sends
 function tidy(v){
   var m=/^([+-]?)0*(\d.*)$/.exec(v);
   if(!m)return v;
@@ -103,7 +64,10 @@ function fit(){
   var fs=base;nv.style.fontSize=fs+"px";
   while(nv.scrollWidth>nv.clientWidth&&fs>12){fs-=1;nv.style.fontSize=fs+"px"}
 }
-function showNew(d,live){
+function show(d){
+  lastData=d;
+  var live=!!(d&&d.connected&&d.value);
+  if(d&&d.mode)lastMode=d.mode; // mode label stays when the reading drops
   var v=live?d.value:DASH,u=live?(d.unit||""):"",md=lastMode;
   if(live&&/^OL$/i.test(v)){v="OL";if(!u)u=md==="DIODE"?"V":(/OHM|CONT|4W/.test(md)?"\u03a9":"")}
   else if(live&&md==="CONT")v=v.replace(/^\+/,"").replace(/^-/,"\u2212"); // continuity keeps the meter's leading zeros (0000.2)
@@ -111,18 +75,6 @@ function showNew(d,live){
   nb.className=live?"":"off";
   var key=v+"|"+u+"|"+md;if(key===lastKey)return;lastKey=key;
   nv.textContent=v;nu.textContent=u;nm.textContent=md;fit();
-}
-function showOld(d,live){
-  ob.className=live?"":"off";
-  ov.textContent=live?d.value:"- - - -";
-  ou.textContent=live?(d.unit||""):"";
-  om.textContent=(d&&d.mode)||"\u00a0";
-}
-function show(d){
-  lastData=d;
-  var live=!!(d&&d.connected&&d.value);
-  if(d&&d.mode)lastMode=d.mode; // mode label stays when the reading drops
-  if(isNew)showNew(d,live);else showOld(d,live);
 }
 // the app answers in a few ms: an answer later than 1 s counts as none, and
 // a few of those in a row show "no reading" (never a stuck number)
@@ -136,9 +88,8 @@ function tick(){
   .catch(function(){if(++fails>5)show(null)})
   .then(function(){clearTimeout(timer);busy=false});
 }
-function refit(){if(isNew){lastKey="";show(lastData)}}
+function refit(){lastKey="";show(lastData)}
 pick();
-window.addEventListener("resize",pick);
 if(document.fonts){
   if(document.fonts.ready)document.fonts.ready.then(refit);
   document.fonts.addEventListener&&document.fonts.addEventListener("loadingdone",refit);

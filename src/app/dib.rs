@@ -2712,7 +2712,7 @@ impl super::MyApp {
                 stats.map(|s| s.0).unwrap_or(0.0),
                 stats.map(|s| s.2).unwrap_or(0.0),
             );
-            let f = |v: f64| super::dib_graph::fmt_val(v * k, u);
+            let f = |v: f64| super::dib_graph::fmt_val(v * k, u, &label);
             for (n, v) in [
                 (crate::brand::tr("min", "mín"), stats.map(|s| s.0)),
                 (crate::brand::tr("avg", "prom"), stats.map(|s| s.1)),

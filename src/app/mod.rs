@@ -262,7 +262,6 @@ pub struct MyApp {
     #[serde(default = "default_graph_line_tertiary")]
     graph_line_color_tertiary: Color32, // PSU power
     hist_bar_color: Color32,   // Persistent, color for histogram bars
-    measurement_font_color: Color32, // Persistent, color for measurement box font
     box_background_color: Color32, // Persistent, background color for measurement, mode, and option boxes
     #[serde(skip)]
     recording_open: bool, // Do not persist, whether recording viewport is open
@@ -637,7 +636,6 @@ impl Default for MyApp {
             graph_line_color_secondary: default_graph_line_secondary(),
             graph_line_color_tertiary: default_graph_line_tertiary(),
             hist_bar_color: Color32::from_rgb(0, 255, 255), // Default to cyan (#00FFFF)
-            measurement_font_color: Color32::from_rgb(0, 255, 255), // Default to cyan (#00FFFF)
             box_background_color: Color32::from_rgba_unmultiplied(0, 0, 0, 255), // Default to black
             recording_open: false,                          // Always start closed
             recording_format: RecordingFormat::Xlsx,

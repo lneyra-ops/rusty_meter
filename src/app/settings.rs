@@ -151,14 +151,6 @@ impl super::MyApp {
                                 );
                             });
                             ui.vertical(|ui| {
-                                ui.label(crate::brand::tr("Measurement font color:", "Color de la lectura:"));
-                                color_picker_color32(
-                                    ui,
-                                    &mut self.measurement_font_color,
-                                    egui::color_picker::Alpha::Opaque,
-                                );
-                            });
-                            ui.vertical(|ui| {
                                 ui.label(crate::brand::tr("Box background color:", "Color de fondo del cuadro:"));
                                 color_picker_color32(
                                     ui,
