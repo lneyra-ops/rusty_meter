@@ -81,6 +81,13 @@ struct Session {
     skip_range: bool,
     last_status_done: Instant,
     last_mode: MeterMode,
+    /// When the app last sent a mode command (CONF) that no `FUNC?` has
+    /// checked yet.
+    mode_set_at: Option<Instant>,
+    /// The `FUNC?` now on the wire went out after a mode command: report its
+    /// answer even when it equals `last_mode`, so an app that changed mode
+    /// by itself can never stay on a mode the meter did not take.
+    report_next_func: bool,
     swap_diod_cont: bool,
     family: ScpiFamily,
     psu_snap: PsuStatus,
@@ -117,6 +124,8 @@ impl Session {
             skip_range: false,
             last_status_done: Instant::now(),
             last_mode: mode,
+            mode_set_at: None,
+            report_next_func: false,
             swap_diod_cont: false,
             family: ScpiFamily::Unknown,
             psu_snap: PsuStatus::default(),
@@ -233,6 +242,7 @@ fn drain_sets(
     command_queue: &mut VecDeque<String>,
     debug: bool,
     max: usize,
+    mode_set: &mut bool,
 ) -> usize {
     let mut sent = 0;
     while sent < max {
@@ -245,10 +255,23 @@ fn drain_sets(
         if !write_cmd(serial, cmd, debug) {
             break;
         }
+        if is_mode_command(cmd) {
+            *mode_set = true;
+        }
         command_queue.pop_front();
         sent += 1;
     }
     sent
+}
+
+/// Wait this long after a mode command before asking the meter its mode.
+const MODE_SETTLE: Duration = Duration::from_millis(400);
+
+/// A command that changes the meter's function (`CONF:...`).
+fn is_mode_command(cmd: &str) -> bool {
+    cmd.trim_start()
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("CONF"))
 }
 
 /// UI-queued `FUNC?`/`RANGE?` from an older connect path: do not send them.
@@ -574,8 +597,20 @@ impl super::MyApp {
                         // spaces `VOLT`/`CURR`/`OUTP`. A burst in one tick only
                         // applies the first line (live DC620S).
                         let set_budget = if session.is_psu() { 1 } else { usize::MAX };
+                        let mut mode_set = false;
                         let n_sets =
-                            drain_sets(&mut serial, &mut command_queue, debug, set_budget);
+                            drain_sets(
+                            &mut serial,
+                            &mut command_queue,
+                            debug,
+                            set_budget,
+                            &mut mode_set,
+                        );
+                        if mode_set {
+                            // check soon that the meter really took the mode
+                            session.mode_set_at = Some(Instant::now());
+                            refresh_requested.store(true, Ordering::SeqCst);
+                        }
                         if n_sets > 0 && session.is_psu() {
                             // OUTP/VOLT/CURR may drop an in-flight MEAS reply.
                             session.awaiting_meas = false;
@@ -634,8 +669,19 @@ impl super::MyApp {
                                     session.start_status_cycle();
                                 }
 
-                                if let Some(step) = session.next_status {
+                                // give the meter a moment to switch before asking
+                                // which mode it is in (readings keep going meanwhile)
+                                let settling = session
+                                    .mode_set_at
+                                    .is_some_and(|t| t.elapsed() < MODE_SETTLE);
+                                if let Some(step) = session.next_status
+                                    && !(settling && step == StatusStep::Func)
+                                {
                                     if write_cmd(&mut serial, step.cmd(), debug) {
+                                        if step == StatusStep::Func {
+                                            session.report_next_func =
+                                                session.mode_set_at.take().is_some();
+                                        }
                                         session.next_status = None;
                                         session.status = Some(step);
                                         session.status_since = Some(Instant::now());
@@ -662,7 +708,13 @@ impl super::MyApp {
                     // previous one finishes: retry briefly so SYST:LOC and *RST
                     // are really sent.
                     for _ in 0..40 {
-                        drain_sets(&mut serial, &mut command_queue, debug, usize::MAX);
+                        drain_sets(
+                            &mut serial,
+                            &mut command_queue,
+                            debug,
+                            usize::MAX,
+                            &mut false,
+                        );
                         if command_queue.iter().all(|c| scpi_macro::is_query(c)) {
                             break;
                         }
@@ -834,7 +886,8 @@ async fn apply_func(
             other => other,
         };
     }
-    if mode != session.last_mode {
+    let asked_after_mode_set = std::mem::take(&mut session.report_next_func);
+    if mode != session.last_mode || asked_after_mode_set {
         session.last_mode = mode;
         let unit = mode.default_unit().to_owned();
         let _ = tx_mode.send((mode, unit)).await;
@@ -1034,7 +1087,39 @@ async fn on_timeouts(
 
 #[cfg(test)]
 mod tests {
-    use super::take_scpi_line;
+    use super::*;
+
+    #[test]
+    fn mode_commands_are_recognized() {
+        assert!(is_mode_command("CONF:DIOD\n"));
+        assert!(is_mode_command("conf:volt:dc AUTO\n"));
+        assert!(!is_mode_command("SYST:BEEP:STATe OFF\n"));
+        assert!(!is_mode_command("RATE S\n"));
+        assert!(!is_mode_command(""));
+    }
+
+    /// The app switched to Diode by itself but the meter stayed in VDC: the
+    /// answer to the next `FUNC?` is reported although the task already
+    /// believed "VDC", so the app goes back to what the meter really does.
+    #[test]
+    fn mode_is_reported_again_after_a_mode_command() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, mut rx) = mpsc::channel(8);
+            let mut s = Session::new(MeterMode::Vdc);
+            apply_func(&mut s, "VOLT", &tx, false).await;
+            assert!(rx.try_recv().is_err(), "same mode, nothing asked: silent");
+            s.report_next_func = true; // FUNC? went out after a CONF
+            apply_func(&mut s, "VOLT", &tx, false).await;
+            assert_eq!(rx.try_recv().unwrap().0, MeterMode::Vdc);
+            apply_func(&mut s, "VOLT", &tx, false).await;
+            assert!(rx.try_recv().is_err(), "reported once");
+            apply_func(&mut s, "DIOD", &tx, false).await;
+            assert_eq!(rx.try_recv().unwrap().0, MeterMode::Diod, "a real change");
+        });
+    }
 
     #[test]
     fn splits_batched_status_replies() {
